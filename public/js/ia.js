@@ -87,7 +87,7 @@ export const PROVEEDORES_UI = [
   },
   {
     id: 'openai', nombre: 'OpenAI',
-    sub: 'GPT-6, GPT-5.4, o4-mini y GPT-4.1 directos',
+    sub: 'GPT-6 directos (Luna, Terra, Sol y Astra)',
     ayudaClave: 'Clave de platform.openai.com (empieza por sk-…). La app la guarda en su base de datos y no la vuelve a enseñar; ojo: va dentro de las copias de seguridad.',
     placeholderClave: 'sk-…',
     requiereClave: true, requiereUrl: false, permiteManual: true,
@@ -101,7 +101,7 @@ export const PROVEEDORES_UI = [
   },
   {
     id: 'google', nombre: 'Google Gemini',
-    sub: 'Gemini 3.8, Gemini 4 y 2.5 con tu clave de Google AI Studio',
+    sub: 'Gemini 3.8 y Gemini 4 con tu clave de Google AI Studio',
     ayudaClave: 'Clave de aistudio.google.com (empieza por AIza…). La app la guarda en su base de datos y no la vuelve a enseñar; ojo: va dentro de las copias de seguridad.',
     placeholderClave: 'AIza…',
     requiereClave: true, requiereUrl: false, permiteManual: true,
@@ -335,7 +335,7 @@ export async function iaAjustes(provElegido = null, {forzarClis = false} = {}) {
   const provsCli = PROVEEDORES_UI.filter((p) => p.esCli);
   const phManual = {
     openai: 'gpt-6-luna', anthropic: 'claude-sonnet-5-5', google: 'gemini-3.8-flash',
-    openrouter: 'openai/gpt-6-luna', 'codex-cli': 'gpt-5.4', 'claude-cli': 'sonnet', 'gemini-cli': 'gemini-3.8-flash',
+    openrouter: 'openai/gpt-6-luna', 'codex-cli': 'gpt-6.2-sol', 'claude-cli': 'sonnet', 'gemini-cli': 'gemini-3.8-flash',
   }[pObj.id] || 'gpt-6-luna';
 
   zona.innerHTML = `${cabIA(t('Configuración de la IA'), t('Elige el proveedor de IA y su modelo. Puedes usar claves de API, un servidor local o tu suscripción mediante CLI en este equipo.'))}

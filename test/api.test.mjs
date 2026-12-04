@@ -248,3 +248,54 @@ test('CLI local de suscripción (claude-cli): detección, modelos nuevos, alta y
   const off = await ok('PUT', '/api/ia/config', {proveedor: 'claude-cli', quitarConfig: true});
   assert.equal(off.activa, false);
 });
+
+// espera a que una tarea de la IA deje de estar «pendiente»
+async function esperarTarea(id) {
+  let st = await ok('GET', `/api/ia/tareas/${id}`);
+  for (let i = 0; i < 100 && st.estado === 'pendiente'; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    st = await ok('GET', `/api/ia/tareas/${id}`);
+  }
+  return st;
+}
+
+test('proveedores sin configurar: no se aceptan consultas y las ya hechas avisan en vez de cambiar de proveedor', async () => {
+  // sin ninguna IA activa, ni se mira el resto
+  assert.equal((await pedir('POST', '/api/ia/alta', {texto: 'resistencia'})).status, 503);
+
+  // con el CLI activo, pedir con OpenAI (sin configurar) no crea la tarea
+  await ok('PUT', '/api/ia/config', {proveedor: 'claude-cli', modelo: 'haiku'});
+  const sinCfg = await pedir('POST', '/api/ia/alta', {texto: 'resistencia', proveedor: 'openai', modelo: 'gpt-6-luna'});
+  assert.equal(sinCfg.status, 400);
+  assert.match(sinCfg.body.error, /OpenAI no está configurado/);
+
+  // una consulta con el CLI y su modelo concreto; después se desactiva el CLI y se contesta a la propuesta
+  const tarea = await pedir('POST', '/api/ia/alta', {texto: 'resistencia 220 ohm', modelo: 'sonnet'});
+  assert.equal(tarea.status, 202);
+  const st = await esperarTarea(tarea.body.id);
+  assert.equal(st.estado, 'propuesta', st.error);
+  assert.equal(st.proveedor, 'claude-cli');
+  await ok('PUT', '/api/ia/config', {proveedor: 'claude-cli', quitarConfig: true});
+
+  assert.equal((await pedir('POST', `/api/ia/tareas/${tarea.body.id}/responder`, {extra: 'Es de 1/4 W'})).status, 202);
+  const st2 = await esperarTarea(tarea.body.id);
+  assert.equal(st2.estado, 'error');
+  assert.match(st2.error, /se pidió con Claude Code CLI \(modelo «sonnet»\), que ya no está configurado/);
+});
+
+test('el coste medio de cada modelo es el de su proveedor', async () => {
+  const {DatabaseSync} = await import('node:sqlite');
+  const db = new DatabaseSync(join(dir, 'lab.db'));
+  db.exec('PRAGMA busy_timeout = 3000');
+  const ins = db.prepare("INSERT INTO ia_tareas (clase, entrada, estado, modelo, propuesta) VALUES ('alta', ?, 'descartada', 'claude-haiku-5-5', ?)");
+  ins.run(JSON.stringify({texto: 'a', proveedor: 'anthropic'}), JSON.stringify({coste: {dolares: 0.01}}));
+  ins.run(JSON.stringify({texto: 'b', proveedor: 'anthropic'}), JSON.stringify({coste: {dolares: 0.03}}));
+  ins.run(JSON.stringify({texto: 'c'}), JSON.stringify({coste: {dolares: 0.5}})); // de antes de v11: OpenCode Go
+  ins.run(JSON.stringify({texto: 'd', proveedor: 'openrouter'}), JSON.stringify({coste: {dolares: 0.9}}));
+  db.close();
+
+  const lista = await ok('GET', '/api/ia/modelos?proveedor=anthropic');
+  const haiku = lista.find((m) => m.id === 'claude-haiku-5-5');
+  assert.equal(haiku.coste_medio.consultas, 2);
+  assert.ok(Math.abs(haiku.coste_medio.dolares - 0.02) < 1e-9);
+});

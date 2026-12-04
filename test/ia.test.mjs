@@ -206,10 +206,37 @@ test('CLIs locales: detección, env sin CLAUDECODE, imágenes, esquemas y errore
     const prompt = readFileSync(0, 'utf8');
     if (prompt.includes('Responde solo: ok')) { console.log(JSON.stringify({response: 'ok'})); process.exit(0); }
     const tieneImagenCwd = prompt.includes('@foto-1.jpg') && existsSync('foto-1.jpg');
+    // sin herramientas: política de administrador que lo deniega todo, sin extensiones y la carpeta marcada como de confianza
+    const arg = (k) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : null; };
+    const politica = arg('--admin-policy');
+    const blindado = arg('-e') === 'none' && !!politica && existsSync(politica)
+      && /toolName = "\\*"\\s*\\ndecision = "deny"/.test(readFileSync(politica, 'utf8'))
+      && process.env.GEMINI_CLI_TRUST_WORKSPACE === 'true';
     console.log(JSON.stringify({
-      response: JSON.stringify({nombre: 'ESP32 DevKit', datos: {pin: '3V3'}, tieneImagenCwd}),
-      stats: {models: {'gemini-2.5-flash': {tokens: {prompt: 80, candidates: 30}}}},
+      response: JSON.stringify({nombre: 'ESP32 DevKit', datos: {pin: '3V3'}, tieneImagenCwd, blindado}),
+      stats: {models: {'gemini-3.8-flash': {tokens: {prompt: 80, candidates: 30}}}},
     }));
+  `);
+
+  // una versión antigua que no conoce «-e none» ni «--admin-policy» (yargs en modo estricto)
+  const geminiAntiguo = join(cliDir, 'gemini-antiguo.mjs');
+  writeFileSync(geminiAntiguo, `
+    import {readFileSync} from 'node:fs';
+    if (process.argv.includes('--version')) { console.log('0.20.0'); process.exit(0); }
+    if (process.argv.includes('--admin-policy')) { console.error('Unknown arguments: admin-policy, adminPolicy'); process.exit(1); }
+    readFileSync(0, 'utf8');
+    console.log(JSON.stringify({response: JSON.stringify({nombre: 'LM7805', datos: {pin: 'VIN'}})}));
+  `);
+
+  // la clave mal: como el CLI real, avisos y un volcado del error por stderr y al final el JSON del error
+  const geminiClaveMal = join(cliDir, 'gemini-clave-mal.mjs');
+  writeFileSync(geminiClaveMal, `
+    if (process.argv.includes('--version')) { console.log('0.72.0'); process.exit(0); }
+    console.error('Warning: True color (24-bit) support not detected.');
+    console.error('Ripgrep is not available. Falling back to GrepTool.');
+    console.error('_ApiError: {"error":{"code":400,"message":"API key not valid."}}');
+    console.error(JSON.stringify({session_id: 'x', error: {type: 'Error', message: 'API key not valid. Please pass a valid API key.', code: 400}}, null, 2));
+    process.exit(144);
   `);
 
   const claudeUnauth = join(cliDir, 'claude-unauth.mjs');
@@ -249,12 +276,24 @@ test('CLIs locales: detección, env sin CLAUDECODE, imágenes, esquemas y errore
   assert.deepEqual(JSON.parse(rClaude.text), {nombre: 'Sensor DHT22', datos: {pin: 'DATA'}, envLimpio: true, tieneImagen: true});
   assert.deepEqual(rClaude.uso, {inputTokens: 100, outputTokens: 40});
 
-  const rCodex = await llamarCli({id: 'gpt-5.4', proveedor: 'codex-cli', razona: true, esfuerzos: ['low', 'medium', 'high']}, {system: 'sys', messages, schema}, 'poco');
+  const rCodex = await llamarCli({id: 'gpt-6.2-sol', proveedor: 'codex-cli', razona: true, esfuerzos: ['low', 'medium', 'high']}, {system: 'sys', messages, schema}, 'poco');
   assert.deepEqual(JSON.parse(rCodex.text), {nombre: 'BME280', datos: {pin: 'SDA'}, cerrado: true, tieneImagen: true});
 
-  const rGemini = await llamarCli({id: 'gemini-2.5-flash', proveedor: 'gemini-cli', razona: false, esfuerzos: []}, {system: 'sys', messages, schema}, 'poco');
-  assert.deepEqual(JSON.parse(rGemini.text), {nombre: 'ESP32 DevKit', datos: {pin: '3V3'}, tieneImagenCwd: true});
+  const mGemini = {id: 'gemini-3.8-flash', proveedor: 'gemini-cli', razona: false, esfuerzos: []};
+  const rGemini = await llamarCli(mGemini, {system: 'sys', messages, schema}, 'poco');
+  assert.deepEqual(JSON.parse(rGemini.text), {nombre: 'ESP32 DevKit', datos: {pin: '3V3'}, tieneImagenCwd: true, blindado: true});
   assert.deepEqual(rGemini.uso, {inputTokens: 80, outputTokens: 30});
+
+  process.env.IA_GEMINI_BIN = geminiAntiguo;
+  await detectarCli('gemini-cli', {forzar: true});
+  const rAntiguo = await llamarCli(mGemini, {system: 'sys', messages, schema}, 'poco');
+  assert.deepEqual(JSON.parse(rAntiguo.text), {nombre: 'LM7805', datos: {pin: 'VIN'}});
+
+  process.env.IA_GEMINI_BIN = geminiClaveMal;
+  await detectarCli('gemini-cli', {forzar: true});
+  await assert.rejects(() => llamarCli(mGemini, {system: 'sys', messages, schema}, 'poco'), /Falta iniciar sesión en Gemini CLI/);
+  process.env.IA_GEMINI_BIN = geminiMock;
+  await detectarCli('gemini-cli', {forzar: true});
 
   process.env.IA_CLAUDE_BIN = claudeUnauth;
   await assert.rejects(() => probar({proveedor: 'claude-cli', modelo: 'haiku'}), /Falta iniciar sesión en Claude Code\. Ejecuta «claude auth login»/);
@@ -262,7 +301,30 @@ test('CLIs locales: detección, env sin CLAUDECODE, imágenes, esquemas y errore
 
 test('los CLI solo aceptan ids de modelo sin caracteres que interprete cmd.exe', async () => {
   assert.equal((await resolverModelo('claude-cli', 'claude-sonnet-5-5'))?.id, 'claude-sonnet-5-5');
-  assert.equal((await resolverModelo('codex-cli', 'gpt-5.4-mini'))?.id, 'gpt-5.4-mini');
+  assert.equal((await resolverModelo('codex-cli', 'gpt-6-luna'))?.id, 'gpt-6-luna');
   for (const malo of ['x"&calc&"', 'x%PATH%', 'x|whoami', 'x^y', '-rf'])
     for (const prov of ['claude-cli', 'codex-cli', 'gemini-cli']) assert.equal(await resolverModelo(prov, malo), null, `${prov}: ${malo}`);
+});
+
+test('solo se reintenta sin razonar o sin esquema si el 400 habla de eso', async () => {
+  const {APICallError} = await import('ai');
+  const {rechazaPensar, rechazaEstructurada} = await import('../server/proveedores.mjs');
+  const err = (statusCode, responseBody) => new APICallError({message: 'Bad Request', url: 'http://x', requestBodyValues: {}, statusCode, responseBody, isRetryable: false});
+  const conOpciones = {providerOptions: {openai: {reasoningEffort: 'low'}}};
+  const conEsquema = {estructurada: true};
+
+  assert.equal(rechazaPensar(err(400, '{"error":{"message":"Unsupported parameter: \'reasoning_effort\'"}}'), conOpciones), true);
+  assert.equal(rechazaPensar(err(400, '{"error":"thinking is not supported for this model"}'), conOpciones), true);
+  assert.equal(rechazaPensar(err(400, ''), conOpciones), true); // sin explicación: se prueba
+  assert.equal(rechazaPensar(err(400, '{"error":"Invalid image: could not decode"}'), conOpciones), false);
+  assert.equal(rechazaPensar(err(401, 'reasoning'), conOpciones), false);
+  assert.equal(rechazaPensar(err(400, 'reasoning'), {}), false); // no se pidió razonar
+  assert.equal(rechazaPensar({lastError: err(400, 'thinking budget too large')}, conOpciones), true); // RetryError del SDK
+
+  assert.equal(rechazaEstructurada(err(400, '{"error":"response_format json_schema is not supported"}'), conEsquema), true);
+  assert.equal(rechazaEstructurada(err(422, '{"detail":"Invalid schema for function"}'), conEsquema), true);
+  assert.equal(rechazaEstructurada(err(400, '{"error":{"message":"Invalid value for responseSchema"}}'), conEsquema), true);
+  assert.equal(rechazaEstructurada(err(422, ''), conEsquema), true);
+  assert.equal(rechazaEstructurada(err(400, '{"error":"Request too large: max 20MB"}'), conEsquema), false);
+  assert.equal(rechazaEstructurada(err(400, 'json_schema'), {estructurada: false}), false);
 });

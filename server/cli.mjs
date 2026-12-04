@@ -75,8 +75,8 @@ function buscarBinario(spec) {
 }
 
 // Quita CLAUDECODE para que Claude Code arranque desde un proceso lanzado dentro de otra sesión; nunca usa --bare.
-function envLimpio() {
-  const env = {...process.env};
+function envLimpio(extra = {}) {
+  const env = {...process.env, ...extra};
   delete env.CLAUDECODE;
   return env;
 }
@@ -100,12 +100,12 @@ function comandoSpawn(bin, args) {
   return {cmd: bin, args, opts: {}};
 }
 
-function ejecutarProceso({bin, args = [], stdin = '', cwd = tmpdir(), timeoutMs = 120_000}) {
+function ejecutarProceso({bin, args = [], stdin = '', cwd = tmpdir(), timeoutMs = 120_000, env = {}}) {
   return new Promise((res) => {
     const {cmd, args: cmdArgs, opts} = comandoSpawn(bin, args);
     const hijo = spawn(cmd, cmdArgs, {
       cwd,
-      env: envLimpio(),
+      env: envLimpio(env),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       ...opts,
@@ -268,7 +268,7 @@ function explicarErrorCli(provId, r, extra = '') {
   const nombre = spec?.nombre || provId;
   if (r?.timedOut) return 'El modelo ha tardado demasiado.';
   const msg = textoError(r, extra);
-  if (/not logged in|please log in|please run \/login|run \/login|invalid api key|unauthorized|authentication|auth login|sign in|login required|credentials|api key not found|\b401\b/i.test(msg)) {
+  if (/not logged in|please log in|please run \/login|run \/login|invalid api key|api key not valid|api_key_invalid|unauthorized|authentication|auth login|sign in|login required|credentials|api key not found|\b401\b/i.test(msg)) {
     return `Falta iniciar sesión en ${nombre}. Ejecuta «${spec?.login || provId}» en este equipo.`;
   }
   if (/rate limit|usage limit|quota|too many requests|\b429\b|billing|insufficient_quota/i.test(msg)) {
@@ -277,7 +277,9 @@ function explicarErrorCli(provId, r, extra = '') {
   if (/model.*(not found|not supported|unavailable|invalid)|does not exist|unsupported model|unknown model/i.test(msg)) {
     return `${nombre} no admite ese modelo en tu suscripción. Elige otro modelo en Ajustes → IA.`;
   }
-  const linea = msg.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || `código ${r?.code ?? '?'}`;
+  // la primera línea con contenido, sin los avisos de arranque de los CLI (colores del terminal, ripgrep…)
+  const linea = msg.split(/\r?\n/).map((s) => s.trim())
+    .find((s) => s && !/^(warning:|ripgrep is not available|loaded cached credentials)/i.test(s)) || `código ${r?.code ?? '?'}`;
   return `${nombre} falló: ${linea.slice(0, 240)}`;
 }
 
@@ -378,20 +380,46 @@ async function ejecutarCodex(bin, m, {promptText, imagenes, schemaObj, effort, t
   }
 }
 
+// Gemini CLI sin herramientas: una política de administrador (la prioridad más alta, por encima de la configuración del
+// usuario) deniega todas, incluidas las de MCP, y «-e none» no carga extensiones. Las fotos van como «@foto-1.jpg» y las
+// lee el propio CLI antes de llamar al modelo (eso no pasa por la política). La carpeta temporal se marca como de
+// confianza: las versiones actuales se niegan a trabajar en modo no interactivo en una carpeta que no lo es.
+// el último objeto JSON que empieza en una línea propia (stderr mezcla avisos y volcados de error antes del JSON final)
+export function ultimoJson(texto) {
+  const s = String(texto || '');
+  const inicios = [...s.matchAll(/^\{/gm)].map((x) => x.index).reverse();
+  for (const i of inicios) {
+    const o = extraerJson(s.slice(i));
+    if (o && typeof o === 'object') return o;
+  }
+  return null;
+}
+
+const POLITICA_GEMINI = `[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 999
+denyMessage = "CircuitBin no permite usar herramientas: responde solo con el texto pedido."
+`;
+
 async function ejecutarGemini(bin, m, {promptText, imagenes, timeoutMs}) {
   const dir = await mkdtemp(join(tmpdir(), 'circuitbin-gemini-'));
   try {
     const nombres = await escribirImagenes(dir, imagenes);
+    const politica = join(dir, 'politica.toml');
+    await writeFile(politica, POLITICA_GEMINI, 'utf8');
     const refs = nombres.length ? `${nombres.map((n) => `@${n}`).join(' ')}\n\n` : '';
-    const r = await ejecutarProceso({
-      bin,
-      args: ['-p', 'Sigue las instrucciones de la entrada estándar y responde exactamente lo pedido.', '--model', m.id, '--output-format', 'json'],
-      stdin: `${refs}${promptText}`,
-      cwd: dir,
-      timeoutMs,
+    const base = ['-p', 'Sigue las instrucciones de la entrada estándar y responde exactamente lo pedido.', '--model', m.id, '--output-format', 'json'];
+    const lanzar = (args) => ejecutarProceso({
+      bin, args, stdin: `${refs}${promptText}`, cwd: dir, timeoutMs, env: {GEMINI_CLI_TRUST_WORKSPACE: 'true'},
     });
+    let r = await lanzar([...base, '-e', 'none', '--admin-policy', politica]);
+    // versiones antiguas sin políticas ni «-e none»: allí el modo no interactivo ya rechaza las herramientas que piden permiso
+    if (r.code !== 0 && /unknown argument/i.test(r.stderr)) r = await lanzar(base);
+    // con «-o json», la respuesta sale por stdout y los errores (también en JSON) por stderr
     const parsed = extraerJson(r.stdout);
-    if (parsed?.error?.message) throw new Error(explicarErrorCli('gemini-cli', r, parsed.error.message));
+    const fallo = parsed?.error?.message || (r.code !== 0 ? ultimoJson(r.stderr)?.error?.message : null);
+    if (fallo) throw new Error(explicarErrorCli('gemini-cli', r, fallo));
     if (r.code !== 0) throw new Error(explicarErrorCli('gemini-cli', r));
 
     let text = '';

@@ -9,6 +9,12 @@ release is created from the matching section below. To ship a new version, bump 
 ## 0.1.0-beta.2
 
 - **Multi-provider AI & subscription CLIs** — choose between OpenCode Go, OpenAI, Anthropic, Google Gemini, OpenRouter, any local/OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, custom `/v1` URL), or your local subscription CLI (`Codex CLI`, `Claude Code CLI`, `Gemini CLI`) with updated GPT-6, Gemini 3.8/4, and Claude 5.5 default catalogs. Settings are stored per provider so you can switch freely without losing keys (DB schema `v12`).
+- Subscription CLIs are locked down: model ids are restricted to safe characters (no command injection through `cmd.exe`
+  on Windows), and Gemini CLI runs with every tool denied by an admin policy, no extensions, and a trusted temp folder
+  (current versions refused to run there before).
+- AI retries without reasoning or structured output only when the provider's 400 says that is the problem; per-model
+  average cost is computed per provider; a pending AI request whose provider was removed now says so instead of
+  sending its model to another provider.
 - License changed from MIT to the GNU General Public License v3.0 (GPL-3.0-only). Versions up to 0.1.0-beta.1 were
   released under MIT.
 

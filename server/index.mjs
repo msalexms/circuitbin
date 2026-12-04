@@ -510,6 +510,8 @@ async function nuevaTareaFoto(clase, b) {
   if (foto && foto.length > MAX_FOTO) throw new HttpError(413, 'La foto es demasiado grande');
   // modelo solo para esta vez (opcional): tiene que estar en el catálogo
   const proveedor = b.proveedor && esProveedor(b.proveedor) ? String(b.proveedor) : config(db).proveedor;
+  if (b.proveedor && proveedor !== config(db).proveedor && !config(db, proveedor).activa)
+    throw new HttpError(400, `${nombreProveedor(proveedor)} no está configurado: actívalo en Ajustes → IA`);
   const entrada = {texto: textoUsuario, proveedor, ...(b.lote ? {lote: String(b.lote)} : {})};
   if (b.modelo) {
     const pedido = String(b.modelo);
@@ -548,12 +550,16 @@ async function crearPiezasDetectadas(id, req) {
   const piezas = (Array.isArray(b.piezas) ? b.piezas : []).slice(0, MAX_DETECTADAS).filter((p) => p && p.foto);
   if (!piezas.length) throw new HttpError(400, 'Elige alguna pieza');
   const lote = randomBytes(6).toString('hex'), ids = [];
+  // cada pieza con el proveedor y el modelo de la foto entera; si ese proveedor ya no está configurado, con el de ahora
+  const provFoto = t.proveedor || (t.modelo_pedido ? 'opencode' : null);
+  const mismoProveedor = provFoto && config(db, provFoto).activa
+    ? {proveedor: provFoto, modelo: t.modelo_pedido || undefined} : {};
   for (const p of piezas) {
     const cant = Math.round(Number(p.cantidad));
     const pista = [`Esta pieza sale de una foto con varias. Allí se vio como «${texto(p.nombre, 200) || 'pieza sin identificar'}»`,
       texto(p.descripcion, 300) ? ` (${texto(p.descripcion, 300)})` : '', '.', cant >= 1 ? ` Unidades que se veían: ${cant}.` : '',
       t.texto ? ` Lo que dije de la foto entera: ${t.texto}` : ''].join('');
-    ids.push(await nuevaTareaFoto('alta', {texto: pista, foto: p.foto, modelo: t.modelo_pedido || undefined, proveedor: t.proveedor || undefined, lote}));
+    ids.push(await nuevaTareaFoto('alta', {texto: pista, foto: p.foto, ...mismoProveedor, lote}));
   }
   db.prepare("UPDATE ia_tareas SET estado = 'aplicada', propuesta = json_set(propuesta, '$.lote', ?) WHERE id = ?").run(lote, t.id);
   await borrarFoto(t.foto); // la foto grande ya no hace falta: cada pieza lleva su recorte
@@ -637,9 +643,11 @@ async function listaModelosAPI(provElegido, opts = {}) {
   let lista;
   try { lista = await modelos(db, {proveedor: prov, ...opts}); }
   catch (e) { throw new HttpError(502, e.message); }
-  // coste real medio por pieza con cada modelo (de tus consultas anteriores), para elegir con datos y no a ojo
+  // coste real medio por pieza con cada modelo de este proveedor (de tus consultas anteriores), para elegir con datos y no
+  // a ojo. Un mismo id puede estar en varios proveedores con precios distintos; las consultas de antes de v11 eran de OpenCode Go
   const medias = Object.fromEntries(db.prepare(`SELECT modelo, COUNT(*) AS n, AVG(json_extract(propuesta, '$.coste.dolares')) AS media
-    FROM ia_tareas WHERE propuesta IS NOT NULL AND json_extract(propuesta, '$.coste.dolares') IS NOT NULL GROUP BY modelo`).all()
+    FROM ia_tareas WHERE propuesta IS NOT NULL AND json_extract(propuesta, '$.coste.dolares') IS NOT NULL
+      AND coalesce(json_extract(entrada, '$.proveedor'), 'opencode') = ? GROUP BY modelo`).all(prov)
     .map((r) => [r.modelo, {consultas: r.n, dolares: r.media}]));
   const def = PROVEEDORES[prov]?.modeloDef;
   const recId = def && lista.some((x) => x.id === def) ? def : (!def && lista.length ? lista[0].id : null);

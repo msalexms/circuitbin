@@ -288,8 +288,19 @@ export function normalizar(db, p) {
 }
 
 // ---------- llamadas ----------
+// el modelo de la tarea: el proveedor con el que se pidió (las consultas de antes de v11 no lo guardan: eran de OpenCode
+// Go) y su modelo concreto o el de siempre de ese proveedor. Si ese proveedor ya no está configurado, el modelo pedido
+// no sirve con otro: se avisa en vez de mandárselo a un proveedor que no lo conoce.
 async function modeloElegido(db, idTarea = null, provTarea = null) {
-  const c = provTarea && config(db, provTarea).activa ? config(db, provTarea) : config(db);
+  const provPedido = esProveedor(provTarea) ? provTarea : idTarea ? 'opencode' : null;
+  let c = config(db, provPedido);
+  if (provPedido && !c.activa) {
+    if (idTarea) {
+      throw new Error(`Esta consulta se pidió con ${nombreProveedor(provPedido)} (modelo «${idTarea}»), que ya no está configurado: `
+        + 'actívalo en Ajustes → IA o empieza una consulta nueva.');
+    }
+    c = config(db);
+  }
   if (!c.activa) {
     if (infoProveedor(c.proveedor).esCli) {
       throw new Error(`Activa ${nombreProveedor(c.proveedor)} en Ajustes → IA antes de usarlo.`);

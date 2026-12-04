@@ -39,7 +39,7 @@ export const PROVEEDORES = {
   },
   'codex-cli': {
     id: 'codex-cli', nombre: 'Codex CLI (ChatGPT)',
-    requiereClave: false, requiereUrl: false, permiteManual: true, catalogoPublico: false, esCli: true, modeloDef: 'gpt-5.4',
+    requiereClave: false, requiereUrl: false, permiteManual: true, catalogoPublico: false, esCli: true, modeloDef: 'gpt-6.2-sol',
   },
   'claude-cli': {
     id: 'claude-cli', nombre: 'Claude Code CLI',
@@ -47,7 +47,7 @@ export const PROVEEDORES = {
   },
   'gemini-cli': {
     id: 'gemini-cli', nombre: 'Gemini CLI (Google)',
-    requiereClave: false, requiereUrl: false, permiteManual: true, catalogoPublico: false, esCli: true, modeloDef: 'gemini-2.5-flash',
+    requiereClave: false, requiereUrl: false, permiteManual: true, catalogoPublico: false, esCli: true, modeloDef: 'gemini-3.8-flash',
   },
 };
 
@@ -89,19 +89,15 @@ export function extraerJson(texto) {
 const BASE_OPENAI = [
   {id: 'gpt-6-luna', nombre: 'GPT-6 Luna', descripcion: 'Rápido, económico y muy fiable con fotos y formato fijo.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
   {id: 'gpt-6.1-terra', nombre: 'GPT-6.1 Terra', descripcion: 'Modelo general de OpenAI con buena lectura de placas y pines.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'gpt-6.1-sol', nombre: 'GPT-6.1 Sol', descripcion: 'Serie 6.1 compacta con visión y razonamiento.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'gpt-6-astra', nombre: 'GPT-6 Astra', descripcion: 'Modelo avanzado de OpenAI para placas complejas.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'gpt-5.4-mini', nombre: 'GPT-5.4 mini', descripcion: 'Serie 5.4 compacta y económica con visión.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'gpt-5.4', nombre: 'GPT-5.4', descripcion: 'Modelo equilibrado de la serie 5.4.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'o4-mini', nombre: 'o4-mini', descripcion: 'Modelo de razonamiento compacto con visión.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'gpt-4.1-mini', nombre: 'GPT-4.1 mini', descripcion: 'Generación anterior rápida y sin razonamiento.', vision: true, estructurada: true, razona: false, esfuerzos: []},
+  {id: 'gpt-6.2-sol', nombre: 'GPT-6.2 Sol', descripcion: 'Modelo de uso diario de OpenAI: preciso y con buen precio.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
+  {id: 'gpt-6.2-astra', nombre: 'GPT-6.2 Astra', descripcion: 'El modelo más capaz de OpenAI, para placas complejas.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
 ];
 
 const BASE_ANTHROPIC = [
   {id: 'claude-haiku-5-5', nombre: 'Claude Haiku 5.5', descripcion: 'Serie 5.5 rápida y económica; lee bien fotos y serigrafías.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
   {id: 'claude-sonnet-5-5', nombre: 'Claude Sonnet 5.5', descripcion: 'Equilibrio entre precisión técnica y velocidad.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
   {id: 'claude-opus-5-5', nombre: 'Claude Opus 5.5', descripcion: 'Máxima capacidad de análisis para placas complejas.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'claude-fable-5-1', nombre: 'Claude Fable 5.1', descripcion: 'Modelo especializado de Anthropic de última generación.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
+  {id: 'claude-fable-5-2', nombre: 'Claude Fable 5.2', descripcion: 'Modelo especializado de Anthropic de última generación.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
   {id: 'claude-sonnet-4-6', nombre: 'Claude Sonnet 4.6', descripcion: 'Generación 4.6 equilibrada con visión.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
   {id: 'claude-haiku-4-5', nombre: 'Claude Haiku 4.5', descripcion: 'Generación 4.5 ligera y económica.', vision: true, estructurada: true, razona: true, esfuerzos: []},
 ];
@@ -111,26 +107,26 @@ const BASE_GOOGLE = [
   {id: 'gemini-4-neon', nombre: 'Gemini 4 Neon', descripcion: 'Generación Gemini 4 equilibrada con visión y razonamiento.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high'], modoRazonar: 'nivel'},
   {id: 'gemini-4-argon', nombre: 'Gemini 4 Argon', descripcion: 'Modelo avanzado de Gemini 4 para placas complejas.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high'], modoRazonar: 'nivel'},
   {id: 'gemini-4-hydrogen', nombre: 'Gemini 4 Hydrogen', descripcion: 'Versión rápida y ligera de la generación Gemini 4.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high'], modoRazonar: 'nivel'},
+  {id: 'gemini-4-carbon', nombre: 'Gemini 4 Carbon', descripcion: 'El más reciente de la generación Gemini 4.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high'], modoRazonar: 'nivel'},
+  {id: 'gemini-3.6-flash', nombre: 'Gemini 3.6 Flash', descripcion: 'Flash de la generación anterior, rápido y económico.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high'], modoRazonar: 'nivel'},
   {id: 'gemini-3.5-flash-lite', nombre: 'Gemini 3.5 Flash-Lite', descripcion: 'Versión ultraligera y muy económica de Gemini.', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high'], modoRazonar: 'nivel'},
-  {id: 'gemini-2.5-flash', nombre: 'Gemini 2.5 Flash', descripcion: 'Generación anterior económica y con buena lectura visual.', vision: true, estructurada: true, razona: true, esfuerzos: [], modoRazonar: 'presupuesto'},
 ];
 
+// solo ordenan la lista (los que no existan en OpenRouter simplemente no aparecen)
 const POPULARES_OPENROUTER = [
   'google/gemini-3.8-flash',
-  'google/gemini-2.5-flash',
   'anthropic/claude-haiku-5.5',
-  'anthropic/claude-sonnet-5.5',
   'openai/gpt-6-luna',
-  'openai/gpt-5.4-mini',
-  'anthropic/claude-haiku-4.5',
-  'openai/gpt-4.1-mini',
+  'anthropic/claude-sonnet-5.5',
+  'openai/gpt-6.1-terra',
+  'google/gemini-4-neon',
 ];
 
 const BASE_CODEX_CLI = [
-  {id: 'gpt-5.4', nombre: 'GPT-5.4 (Codex)', descripcion: 'Modelo por defecto de Codex con tu suscripción ChatGPT.', api: 'cli', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'gpt-5.4-mini', nombre: 'GPT-5.4 mini (Codex)', descripcion: 'Más rápido y ligero bajo tu suscripción ChatGPT.', api: 'cli', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'gpt-6-luna', nombre: 'GPT-6 Luna (Codex)', descripcion: 'Serie 6 rápida si tu plan de Codex ya la incluye.', api: 'cli', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
-  {id: 'gpt-6.1-terra', nombre: 'GPT-6.1 Terra (Codex)', descripcion: 'Serie 6.1 equilibrada si tu plan de Codex la incluye.', api: 'cli', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
+  {id: 'gpt-6.2-sol', nombre: 'GPT-6.2 Sol (Codex)', descripcion: 'Modelo por defecto de Codex con tu suscripción ChatGPT.', api: 'cli', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
+  {id: 'gpt-6-luna', nombre: 'GPT-6 Luna (Codex)', descripcion: 'El más rápido y ligero de la serie 6.', api: 'cli', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
+  {id: 'gpt-6.1-terra', nombre: 'GPT-6.1 Terra (Codex)', descripcion: 'Rápido y bueno con la visión.', api: 'cli', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
+  {id: 'gpt-6.2-astra', nombre: 'GPT-6.2 Astra (Codex)', descripcion: 'El más capaz, para placas difíciles (gasta más cupo).', api: 'cli', vision: true, estructurada: true, razona: true, esfuerzos: ['low', 'medium', 'high']},
 ];
 
 const BASE_CLAUDE_CLI = [
@@ -142,10 +138,10 @@ const BASE_CLAUDE_CLI = [
 ];
 
 const BASE_GEMINI_CLI = [
-  {id: 'gemini-2.5-flash', nombre: 'Gemini 2.5 Flash (CLI)', descripcion: 'Estable en cualquier cuenta de Gemini CLI; buena lectura visual.', api: 'cli', vision: true, estructurada: true, razona: false, esfuerzos: []},
-  {id: 'gemini-3.8-flash', nombre: 'Gemini 3.8 Flash (CLI)', descripcion: 'Última generación Flash si tu cuenta de Gemini CLI la habilita.', api: 'cli', vision: true, estructurada: true, razona: false, esfuerzos: []},
+  {id: 'gemini-3.8-flash', nombre: 'Gemini 3.8 Flash (CLI)', descripcion: 'Última generación Flash: rápida y buena lectura visual.', api: 'cli', vision: true, estructurada: true, razona: false, esfuerzos: []},
+  {id: 'gemini-3.6-flash', nombre: 'Gemini 3.6 Flash (CLI)', descripcion: 'Flash anterior, por si tu cuenta aún no tiene la 3.8.', api: 'cli', vision: true, estructurada: true, razona: false, esfuerzos: []},
   {id: 'gemini-4-neon', nombre: 'Gemini 4 Neon (CLI)', descripcion: 'Generación Gemini 4 si tu plan ya tiene acceso.', api: 'cli', vision: true, estructurada: true, razona: false, esfuerzos: []},
-  {id: 'gemini-2.5-pro', nombre: 'Gemini 2.5 Pro (CLI)', descripcion: 'Modelo Pro para análisis de placas más exigentes.', api: 'cli', vision: true, estructurada: true, razona: false, esfuerzos: []},
+  {id: 'gemini-4-argon', nombre: 'Gemini 4 Argon (CLI)', descripcion: 'Gemini 4 avanzado para placas más exigentes.', api: 'cli', vision: true, estructurada: true, razona: false, esfuerzos: []},
 ];
 
 function normalizarEntrada(provId, base) {
@@ -573,8 +569,22 @@ export function opcionesPrueba(m) {
   return o;
 }
 
-export const rechazaPensar = (e, opts) => !!opts?.providerOptions && APICallError.isInstance(e?.lastError ?? e) && (e?.lastError ?? e).statusCode === 400;
-export const rechazaEstructurada = (e, m) => !!m?.estructurada && APICallError.isInstance(e?.lastError ?? e) && [400, 422].includes((e?.lastError ?? e).statusCode);
+// Un 400/422 solo se reintenta de otra forma si el proveedor dice que lo que rechaza es eso (el razonamiento o la salida
+// con esquema); si no explica nada (cuerpo vacío, típico de algunos servidores locales) también se prueba. Cualquier otro
+// 400 (foto no válida, petición demasiado grande…) se muestra tal cual sin gastar otra llamada.
+const errorApi = (e) => {
+  const x = e?.lastError ?? e;
+  return APICallError.isInstance(x) ? x : null;
+};
+const rechazoPor = (x, codigos, patron) => {
+  if (!x || !codigos.includes(x.statusCode)) return false;
+  const cuerpo = String(x.responseBody || '').trim();
+  return !cuerpo || patron.test(`${cuerpo} ${x.message || ''}`);
+};
+const SOBRE_PENSAR = /reason|think|effort|budget/i;
+const SOBRE_FORMATO = /response_?format|json_?schema|structured|response_?schema|response_?mime|output_?format|\bschema\b|\bformat\b/i;
+export const rechazaPensar = (e, opts) => !!opts?.providerOptions && rechazoPor(errorApi(e), [400], SOBRE_PENSAR);
+export const rechazaEstructurada = (e, m) => !!m?.estructurada && rechazoPor(errorApi(e), [400, 422], SOBRE_FORMATO);
 
 export function explicarError(e, provId = 'opencode') {
   const prov = nombreProveedor(provId);
