@@ -1,5 +1,7 @@
-// servidor simulado de OpenCode Go para probar la IA sin gastar cuota: catálogo + chat/completions.
-//   npm run ia-simulada   (y en otra terminal)   IA_BASE=http://localhost:4398 IA_CLAVE=<16 caracteres o más> IA_MODELO=simulado-completo npm start
+// servidor simulado de OpenCode Go y compatible con OpenAI para probar la IA sin gastar cuota: catálogo + chat/completions.
+//   npm run ia-simulada
+//   En otra terminal (OpenCode Go): IA_BASE=http://localhost:4398 IA_CLAVE=<16 caracteres o más> IA_MODELO=simulado-completo npm start
+//   O como servidor compatible desde la web (Ajustes → IA → Local / OpenAI compatible): URL http://localhost:4398/v1
 // Úsalo con una copia de los datos (AMS_LAB_DATA=/otra/carpeta), no con tu inventario: las piezas que guardes son inventadas.
 // Modelos: «simulado-completo» (fotos y formato fijo), «simulado-sin-fotos» y «simulado-sin-formato» (JSON dentro de texto).
 import {createServer} from 'node:http';

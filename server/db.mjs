@@ -10,7 +10,7 @@ import {mkdirSync, readFileSync, existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {opcionesCopias} from './copias.mjs';
 
-export const VERSION = 10;
+export const VERSION = 12;
 export const ESTADOS_PROYECTO = ['idea', 'en_marcha', 'pausa', 'terminado'];
 export const COLUMNAS_TAREA = ['hacer', 'curso', 'hecho'];
 const ORIGEN = `TEXT NOT NULL DEFAULT 'seed' CHECK (origen IN ('seed', 'ia', 'usuario'))`;
@@ -198,7 +198,40 @@ const TABLAS_V4 = `
   INSERT INTO ia_config (id) VALUES (1);
 `;
 
-// v5: lo que el usuario quitó del catálogo (borrado o fusionado). seed/ lo consulta para no volver a crearlo, y
+// v11: varios proveedores de IA. ia_config guarda cuál es el activo; ia_proveedores guarda la clave, el modelo y la URL
+// propia (solo en servidores compatibles) de cada uno, para poder cambiar de proveedor sin perder lo que ya configuraste.
+const TABLAS_V11 = `
+  CREATE TABLE ia_config (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    proveedor    TEXT CHECK (proveedor IS NULL OR proveedor IN ('opencode', 'openai', 'anthropic', 'google', 'openrouter', 'compatible')),
+    actualizado  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  INSERT INTO ia_config (id) VALUES (1);
+  CREATE TABLE ia_proveedores (
+    proveedor    TEXT PRIMARY KEY CHECK (proveedor IN ('opencode', 'openai', 'anthropic', 'google', 'openrouter', 'compatible')),
+    clave        TEXT CHECK (clave IS NULL OR (length(clave) BETWEEN 1 AND 500 AND clave NOT GLOB '*[ 	]*')),
+    modelo       TEXT CHECK (modelo IS NULL OR (length(modelo) BETWEEN 1 AND 160 AND modelo NOT GLOB '*[ 	]*')),
+    base_url     TEXT CHECK (base_url IS NULL OR (length(base_url) BETWEEN 8 AND 500 AND (base_url GLOB 'http://*' OR base_url GLOB 'https://*'))),
+    actualizado  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`;
+
+// v12: añade los tres CLI de suscripción local (codex-cli, claude-cli, gemini-cli) a los proveedores válidos.
+const TABLAS_V12 = `
+  CREATE TABLE ia_config (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    proveedor    TEXT CHECK (proveedor IS NULL OR proveedor IN ('opencode', 'openai', 'anthropic', 'google', 'openrouter', 'compatible', 'codex-cli', 'claude-cli', 'gemini-cli')),
+    actualizado  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  INSERT INTO ia_config (id) VALUES (1);
+  CREATE TABLE ia_proveedores (
+    proveedor    TEXT PRIMARY KEY CHECK (proveedor IN ('opencode', 'openai', 'anthropic', 'google', 'openrouter', 'compatible', 'codex-cli', 'claude-cli', 'gemini-cli')),
+    clave        TEXT CHECK (clave IS NULL OR (length(clave) BETWEEN 1 AND 500 AND clave NOT GLOB '*[ 	]*')),
+    modelo       TEXT CHECK (modelo IS NULL OR (length(modelo) BETWEEN 1 AND 160 AND modelo NOT GLOB '*[ 	]*')),
+    base_url     TEXT CHECK (base_url IS NULL OR (length(base_url) BETWEEN 8 AND 500 AND (base_url GLOB 'http://*' OR base_url GLOB 'https://*'))),
+    actualizado  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`;
 // «reemplazo» dice por qué se sustituyó (fusión de tipos, categoría a la que se movieron sus tipos): los proyectos y
 // las fichas de seed/ que apuntaban a lo quitado se redirigen solos.
 const QUITADOS = (nombre) => `
@@ -426,6 +459,8 @@ export function abrir(dataDir, seedDir) {
     if (version === 7) { migrarDesdeV7(db); version = 8; }
     if (version === 8) { migrarDesdeV8(db, seedDir); version = 9; }
     if (version === 9) { migrarDesdeV9(db); version = 10; }
+    if (version === 10) { migrarDesdeV10(db); version = 11; }
+    if (version === 11) { migrarDesdeV11(db); version = 12; }
   }
 
   db.exec('PRAGMA foreign_keys = ON;');
@@ -446,7 +481,7 @@ function copiaAntesDeMigrar(db, dataDir, version) {
 
 function crearNueva(db, seedDir) {
   enTransaccion(db, () => {
-    db.exec(ESQUEMA + TABLAS_V3 + TABLAS_V4 + TABLAS_V5 + TABLAS_V7 + TABLAS_V8);
+    db.exec(ESQUEMA + TABLAS_V3 + TABLAS_V12 + TABLAS_V5 + TABLAS_V7 + TABLAS_V8);
     const ref = leer(seedDir, 'referencia.json'), glosario = leer(seedDir, 'glosario.json') || {}, proyectos = leer(seedDir, 'proyectos.json') || [];
     guardarReferencia(db, ref);
     for (const [id, t] of Object.entries(glosario)) guardarTipo(db, id, t);
@@ -465,7 +500,7 @@ function migrarDesdeV0(db, seedDir) {
   db.exec('PRAGMA foreign_keys = OFF');
   enTransaccion(db, () => {
     for (const t of ['componentes', 'tipos', 'proyectos', 'historial']) db.exec(`ALTER TABLE ${t} RENAME TO v0_${t}`);
-    db.exec(ESQUEMA + TABLAS_V3 + TABLAS_V4 + TABLAS_V5 + TABLAS_V7 + TABLAS_V8);
+    db.exec(ESQUEMA + TABLAS_V3 + TABLAS_V12 + TABLAS_V5 + TABLAS_V7 + TABLAS_V8);
     guardarReferencia(db, leer(seedDir, 'referencia.json'));
     for (const t of db.prepare('SELECT * FROM v0_tipos').all()) guardarTipo(db, t.id, {nombre: t.nombre, categoria: t.categoria, ...JSON.parse(t.ficha)});
     for (const p of db.prepare('SELECT * FROM v0_proyectos').all()) guardarProyecto(db, {id: p.id, ...JSON.parse(p.datos)});
@@ -599,6 +634,40 @@ function migrarDesdeV9(db) {
     db.exec('PRAGMA user_version = 10');
   });
   console.log('Base de datos migrada al modelo v10');
+}
+
+// v10 → v11: configuración de la IA por proveedor (ia_proveedores + proveedor activo en ia_config).
+// Si había clave o modelo guardados de antes, pasan a OpenCode Go y queda como proveedor activo.
+function migrarDesdeV10(db) {
+  enTransaccion(db, () => {
+    const previa = db.prepare('SELECT clave, modelo, actualizado FROM ia_config WHERE id = 1').get();
+    db.exec(`DROP TABLE ia_config;
+      ${TABLAS_V11}`);
+    if (previa && (previa.clave || previa.modelo)) {
+      db.prepare('INSERT INTO ia_proveedores (proveedor, clave, modelo, base_url, actualizado) VALUES (?, ?, ?, NULL, ?)')
+        .run('opencode', previa.clave || null, previa.modelo || null, previa.actualizado);
+      db.prepare('UPDATE ia_config SET proveedor = ?, actualizado = ? WHERE id = 1').run('opencode', previa.actualizado);
+    }
+    db.exec('PRAGMA user_version = 11');
+  });
+  console.log('Base de datos migrada al modelo v11');
+}
+
+// v11 → v12: amplía el catálogo de proveedores para incluir los CLI locales de suscripción (Codex, Claude Code y Gemini).
+function migrarDesdeV11(db) {
+  enTransaccion(db, () => {
+    const cfg = db.prepare('SELECT proveedor, actualizado FROM ia_config WHERE id = 1').get();
+    const provs = db.prepare('SELECT proveedor, clave, modelo, base_url, actualizado FROM ia_proveedores').all();
+    db.exec(`DROP TABLE ia_proveedores; DROP TABLE ia_config;
+      ${TABLAS_V12}`);
+    if (cfg && cfg.proveedor) {
+      db.prepare('UPDATE ia_config SET proveedor = ?, actualizado = ? WHERE id = 1').run(cfg.proveedor, cfg.actualizado);
+    }
+    const ins = db.prepare('INSERT INTO ia_proveedores (proveedor, clave, modelo, base_url, actualizado) VALUES (?, ?, ?, ?, ?)');
+    for (const p of provs) ins.run(p.proveedor, p.clave, p.modelo, p.base_url, p.actualizado);
+    db.exec('PRAGMA user_version = 12');
+  });
+  console.log('Base de datos migrada al modelo v12');
 }
 
 // una ficha tal como está en la base de datos, en el formato de guardarTipo() (para revisarla o reescribirla entera)

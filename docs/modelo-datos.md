@@ -1,4 +1,4 @@
-# Modelo de datos (v10) — `data/lab.db`
+# Modelo de datos (v12) — `data/lab.db`
 
 SQLite (`node:sqlite`). Esquema y migraciones en `server/db.mjs`; versión en `PRAGMA user_version`.
 
@@ -32,7 +32,8 @@ erDiagram
   tipo_datos { text tipo_id PK,FK; text clave PK; int orden; text valor }
   componente_datos { int componente_id PK,FK; text clave PK; int orden; text valor }
   catalogo_quitados { text clase PK "tipo|categoria"; text id PK; text reemplazo; text fecha }
-  ia_config { int id PK "siempre 1"; text clave "nunca sale por la API"; text modelo; text actualizado }
+  ia_config { int id PK "siempre 1"; text proveedor "activo"; text actualizado }
+  ia_proveedores { text proveedor PK; text clave "nunca sale por la API"; text modelo; text base_url; text actualizado }
   ia_tareas { int id PK; text clase "alta|revisar|reorganizar"; text estado "pendiente|propuesta|aplicada|descartada|error"; text entrada "JSON"; text propuesta "JSON"; int componente_id FK; text modelo; text error; text creada; text actualizada }
   tipo_pines { text tipo_id PK,FK; int orden PK; text pin "uno solo"; text uso; text funcion_id FK; text nota }
   tipo_alias { text tipo_id PK,FK; text alias PK }
@@ -127,6 +128,8 @@ Cada llamada al modelo se guarda: qué se le pidió (`entrada`, JSON), qué prop
 - Ubicaciones únicas sin distinguir mayúsculas («Cajita 3» = «cajita 3»).
 
 ## Migraciones
+- v11 → v12 (04/12/2026): añade los tres CLI locales de suscripción (`codex-cli`, `claude-cli`, `gemini-cli`) a los valores admitidos de `ia_config` e `ia_proveedores`.
+- v10 → v11 (02/12/2026): varios proveedores de IA (`opencode`, `openai`, `anthropic`, `google`, `openrouter`, `compatible`). `ia_config` guarda solo el `proveedor` activo y `ia_proveedores` guarda `clave`, `modelo` y `base_url` por proveedor. Si había clave o modelo de antes, pasan a `opencode` como proveedor activo.
 - v7 → v8 (11/11/2026): `tipo_pines.nota` (cada fila es un solo pin; lo que comparta con otro uso va en la nota). `proyectos.origen` y `proyectos.estado`; tablas `proyecto_notas`, `proyecto_tareas` y `proyecto_archivos`. `catalogo_quitados` admite la clase `proyecto`, `auditoria` el objeto `proyecto` e `ia_tareas` la clase `detectar`: como SQLite no deja cambiar un CHECK, las tres se rehacen copiando sus filas.
 - v9 → v10 (24/11/2026): fuera la tabla `historial` y sus *triggers* (altas, stock y bajas): desde v7 lo mismo lo apunta el servidor en `auditoria`, y lo anterior ya se pasó allí al migrar a v7. En v0 → v10 el historial antiguo va directo a `auditoria`.
 - v8 → v9 (23/11/2026): `categorias.color` (hex; estilo AMSTech: pegatinas y fondos teñidos, el mismo en claro y en noche). La migración pone el de `seed/referencia.json` a las categorías que lo tienen, aunque estén renombradas; las demás y las nuevas, `#C9C6DA` (neutro).

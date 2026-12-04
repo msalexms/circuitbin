@@ -129,8 +129,10 @@ npm start
 | `CIRCUITBIN_DATA` | `AMS_LAB_DATA` | `./data` (`/data` en Docker) | Carpeta para `lab.db` y `fotos/` |
 | `CIRCUITBIN_COPIAS` | `AMS_LAB_COPIAS` | `<DATA>/copias` | Carpeta para copias diarias de SQLite |
 | `CIRCUITBIN_COPIAS_MAX` | `AMS_LAB_COPIAS_MAX` | `14` | Número de copias diarias a conservar (`0` desactiva copias automáticas) |
-| `IA_CLAVE` | — | *(opcional)* | Clave de OpenCode Go al arrancar |
+| `IA_PROVEEDOR` | — | `opencode` | Proveedor inicial de IA (`opencode`, `openai`, `anthropic`, `google`, `openrouter`, `compatible`, `codex-cli`, `claude-cli`, `gemini-cli`) |
+| `IA_CLAVE` | — | *(opcional)* | Clave inicial del proveedor de IA al arrancar (no hace falta en `compatible` ni en CLI locales) |
 | `IA_MODELO` | — | *(automático)* | Identificador inicial del modelo de IA |
+| `IA_URL` | — | *(opcional)* | URL base `/v1` si `IA_PROVEEDOR=compatible` (Ollama, LM Studio, etc.) |
 
 *La imagen se publica como `ghcr.io/msalexms/circuitbin` (antes `ghcr.io/msalexms/ams-lab`, que ya no recibe versiones nuevas). Las variables heredadas `AMS_LAB_*` siguen siendo 100 % compatibles.*
 
@@ -138,7 +140,7 @@ npm start
 
 ## Añadir e identificar con IA
 
-La IA es **totalmente opcional** — la aplicación funciona al 100 % sin clave ni conexión externa. Al configurar una clave de suscripción de [OpenCode Go](https://opencode.ai) en **Ajustes → IA**:
+La IA es **totalmente opcional** — la aplicación funciona al 100 % sin clave ni conexión externa. Configura cualquier proveedor compatible en **Ajustes → IA (Proveedor y modelo)** — **OpenCode Go**, **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, un **servidor local / compatible con OpenAI** (Ollama, LM Studio, vLLM o cualquier URL `/v1`), o tu **CLI de suscripción local** (**Codex CLI**, **Claude Code CLI** o **Gemini CLI** instalados y con sesión iniciada en el mismo equipo). Cada proveedor conserva su propia configuración para cambiar entre ellos sin perder las claves:
 
 1. **Foto con IA** — Haz una foto desde el móvil o sube una imagen; la app la recorta en cuadrado en local y propone nombre, tipo, tensiones, interfaces, pines, advertencias y dudas si algún texto de la placa no se lee bien.
 2. **Varias piezas a la vez** — Pon hasta 40 módulos separados en la mesa y haz una foto general: la IA localiza cada pieza, eliges cuáles dar de alta y analiza cada recorte por separado antes de guardar nada.
@@ -161,8 +163,8 @@ La IA es **totalmente opcional** — la aplicación funciona al 100 % sin clave 
 | --- | --- |
 | **Servidor y BD** | Node.js 24+ (`node:http`, `node:sqlite`, `node:crypto`, `node:zlib`) sin Express ni ORM |
 | **Interfaz** | HTML + CSS + módulos ES sin compilar (`public/js/*.js`, `public/i18n.js`, `public/style.css`, `public/sw.js`) |
-| **IA** | Vercel AI SDK (`ai`, `@ai-sdk/openai-compatible`, `@ai-sdk/openai`, `@ai-sdk/anthropic`, `zod`) con confirmación explícita antes de escribir |
-| **Esquema SQLite** | Modelo versionado (`v10`) documentado en [docs/modelo-datos.md](docs/modelo-datos.md) |
+| **IA** | Vercel AI SDK (`ai`, `@ai-sdk/openai-compatible`, `@ai-sdk/openai`, `@ai-sdk/anthropic`, `@ai-sdk/google`, `zod`) con confirmación explícita antes de escribir |
+| **Esquema SQLite** | Modelo versionado (`v11`) documentado en [docs/modelo-datos.md](docs/modelo-datos.md) |
 | **Identidad visual** | Pegatina vectorial Thor Chip-Bin en [docs/logo/circuitbin.svg](docs/logo/circuitbin.svg) y banner en [docs/brand/banner.es.svg](docs/brand/banner.es.svg) |
 
 ---

@@ -1,5 +1,5 @@
 // CircuitBin · ia.js — «Añadir con IA» (una pieza o varias en una foto), configuración de la IA, propuesta, dudas y vista previa.
-import {$, CATS, D, api, base64, cabIA, campoFoto, cargar, dolares, esc, fechaSql, fotosDelCampo, g, jpeg, lienzoDe, list, migas, piezasTxt, pintarArchivo, plural, proyectosDe, reducida, repetirEn, t, toast, ubicaciones, ui, vacio} from './base.js';
+import {$, CATS, D, api, base64, cabIA, campoFoto, cargar, dolares, esc, fechaSql, fotosDelCampo, g, jpeg, lienzoDe, list, migas, norm, piezasTxt, pintarArchivo, plural, proyectosDe, reducida, repetirEn, t, toast, ubicaciones, ui, vacio} from './base.js';
 import {ICO, etqCat} from './piezas.js';
 import {LOTE, iaLote} from './lotes.js';
 import {cajaEsta, cantidadTxt, editorFilas, fichaDelTipo, imagenGrande, leerEditor, notaOjo, selectorTipo} from './fichas.js';
@@ -54,8 +54,8 @@ const modosIA = (actual) => `<nav class="seg ia-modos" aria-label="${esc(t('Qué
 // enseña el nombre con el que se la vio (va en la pista que se le da al modelo), no la pista entera
 export const nombreTareaIA = (tr) => (tr.clase === 'revisar' ? t('Correcciones para «{n}»', {n: tr.objetivo_nombre || '¿?'}) : tr.clase === 'detectar' ? t('Foto con varias piezas')
   : tr.propuesta?.nombre || (String(tr.texto || '').match(/^Esta pieza sale de una foto con varias\. Allí se vio como «([^»]+)»/) || [])[1] || tr.texto || t('Pieza sin nombre'));
-// «Añadir con IA» sin clave puesta
-const iaSinClave = () => `${migas([`<a href="#/">${t('Inventario')}</a>`, `<span>${t('Añadir con IA')}</span>`])}${vacio(`${t('Falta la clave de OpenCode Go. ')}<a class="btn prim" href="#/ia/ajustes">${t('Configurar')}</a>`)}`;
+// «Añadir con IA» sin proveedor configurado
+const iaSinClave = () => `${migas([`<a href="#/">${t('Inventario')}</a>`, `<span>${t('Añadir con IA')}</span>`])}${vacio(`${t('Falta configurar un proveedor de IA. ')}<a class="btn prim" href="#/ia/ajustes">${t('Configurar')}</a>`)}`;
 export function vIA(id) {
   if (id === 'ajustes') return `${migas([`<a href="#/ia">${t('Añadir con IA')}</a>`, `<span>${t('Configuración')}</span>`])}<div class="plano" id="ia-ajustes"><p class="gris">${t('Cargando…')}</p></div>`;
   if (id === 'varias') return vIAVarias();
@@ -69,7 +69,7 @@ export function vIA(id) {
         ${campoFoto(t('Fotos'), t('Hasta 4: por delante, por detrás, la serigrafía de cerca. La primera será la foto de la pieza.'), {varias: 4, principal: true})}
         <label>${t('Lo que sepas (opcional)')}<textarea name="texto" rows="2" maxlength="1000" placeholder="${esc(t('Sensor de humedad del kit de Freenove, 3 pines'))}"></textarea></label>
         <label>${t('Modelo')}<select name="modelo" id="ia-modelo-alta"><option value="">${t('El de siempre ({m})', {m: esc(nombreModelo(D.ia.modelo))})}</option></select>
-          <span class="ayuda">${t('Solo para esta pieza, por si una difícil merece otro. El de siempre y la clave se cambian en ')}<a href="#/ia/ajustes">${t('Ajustes → IA')}</a>.</span></label>
+          <span class="ayuda">${t('Solo para esta pieza, por si una difícil merece otro. El proveedor, el modelo de siempre y la clave se cambian en ')}<a href="#/ia/ajustes">${t('Ajustes → IA')}</a>.</span></label>
         <p class="nota" id="ia-aviso-modelo" hidden></p>
         <div class="acciones"><button class="btn prim" type="submit">${t('Analizar')}</button></div>
       </form>
@@ -77,21 +77,105 @@ export function vIA(id) {
     <div id="ia-abiertas"></div>`;
 }
 
-// lo que cuesta de verdad una pieza con cada modelo: la media de tus consultas, o una estimación si aún no hay
+export const PROVEEDORES_UI = [
+  {
+    id: 'opencode', nombre: 'OpenCode Go',
+    sub: 'Varios modelos con una sola suscripción',
+    ayudaClave: 'La encontrarás en la consola de OpenCode (suscripción Go). La app la guarda en su base de datos y no la vuelve a enseñar; ojo: va dentro de las copias de seguridad.',
+    placeholderClave: 'Pega aquí la clave de tu suscripción a Go',
+    requiereClave: true, requiereUrl: false, permiteManual: false,
+  },
+  {
+    id: 'openai', nombre: 'OpenAI',
+    sub: 'GPT-6 directos (Luna, Terra, Sol y Astra)',
+    ayudaClave: 'Clave de platform.openai.com (empieza por sk-…). La app la guarda en su base de datos y no la vuelve a enseñar; ojo: va dentro de las copias de seguridad.',
+    placeholderClave: 'sk-…',
+    requiereClave: true, requiereUrl: false, permiteManual: true,
+  },
+  {
+    id: 'anthropic', nombre: 'Anthropic',
+    sub: 'Modelos Claude 5.5 y 4.6 directos (Haiku, Sonnet, Opus)',
+    ayudaClave: 'Clave de console.anthropic.com (empieza por sk-ant-…). La app la guarda en su base de datos y no la vuelve a enseñar; ojo: va dentro de las copias de seguridad.',
+    placeholderClave: 'sk-ant-…',
+    requiereClave: true, requiereUrl: false, permiteManual: true,
+  },
+  {
+    id: 'google', nombre: 'Google Gemini',
+    sub: 'Gemini 3.8 y Gemini 4 con tu clave de Google AI Studio',
+    ayudaClave: 'Clave de aistudio.google.com (empieza por AIza…). La app la guarda en su base de datos y no la vuelve a enseñar; ojo: va dentro de las copias de seguridad.',
+    placeholderClave: 'AIza…',
+    requiereClave: true, requiereUrl: false, permiteManual: true,
+  },
+  {
+    id: 'openrouter', nombre: 'OpenRouter',
+    sub: 'Cientos de modelos de visión en un mismo saldo',
+    ayudaClave: 'Clave de openrouter.ai/keys (empieza por sk-or-…). La app la guarda en su base de datos y no la vuelve a enseñar; ojo: va dentro de las copias de seguridad.',
+    placeholderClave: 'sk-or-…',
+    requiereClave: true, requiereUrl: false, permiteManual: true,
+  },
+  {
+    id: 'compatible', nombre: 'Local / OpenAI compatible',
+    sub: 'Ollama, LM Studio, vLLM o cualquier URL /v1',
+    ayudaClave: 'Opcional: muchos servidores locales (Ollama, LM Studio) no piden clave. Si el tuyo la pide, escríbela aquí.',
+    placeholderClave: 'Opcional (déjalo vacío para Ollama o LM Studio)',
+    requiereClave: false, requiereUrl: true, permiteManual: true,
+  },
+  {
+    id: 'codex-cli', nombre: 'Codex CLI (ChatGPT)',
+    sub: 'Usa tu suscripción ChatGPT Plus/Pro con Codex CLI en este equipo',
+    esCli: true, comando: 'codex', comandoLogin: 'codex login', paquete: 'npm i -g @openai/codex',
+    ayudaCli: 'Usa la sesión de Codex CLI iniciada en el servidor donde corre CircuitBin. Sin clave de API aparte.',
+    requiereClave: false, requiereUrl: false, permiteManual: true,
+  },
+  {
+    id: 'claude-cli', nombre: 'Claude Code CLI',
+    sub: 'Usa tu suscripción Claude Pro/Max con Claude Code en este equipo',
+    esCli: true, comando: 'claude', comandoLogin: 'claude auth login', paquete: 'npm i -g @anthropic-ai/claude-code',
+    ayudaCli: 'Usa la sesión de Claude Code iniciada en el servidor donde corre CircuitBin. Sin clave de API aparte.',
+    requiereClave: false, requiereUrl: false, permiteManual: true,
+  },
+  {
+    id: 'gemini-cli', nombre: 'Gemini CLI (Google)',
+    sub: 'Usa tu cuenta de Google / AI Pro con Gemini CLI en este equipo',
+    esCli: true, comando: 'gemini', comandoLogin: 'gemini', paquete: 'npm i -g @google/gemini-cli',
+    ayudaCli: 'Usa la cuenta de Google iniciada en Gemini CLI en el servidor donde corre CircuitBin. Sin clave de API aparte.',
+    requiereClave: false, requiereUrl: false, permiteManual: true,
+  },
+];
+export const nombreProveedor = (id) => PROVEEDORES_UI.find((p) => p.id === id)?.nombre || id || '';
+
+// lo que cuesta de verdad una pieza con cada modelo: la media de tus consultas, o una estimación si el proveedor da precios
 // (≈ 6000 tokens de entrada —instrucciones, lista de tipos y foto— y 900 de salida)
-const costePieza = (m) => (m.coste_medio
+const costePieza = (m) => (m.coste_medio?.dolares != null
   ? t('≈ {c} por pieza · media de tus {n}', {c: dolares(m.coste_medio.dolares), n: plural(m.coste_medio.consultas, 'consulta')})
-  : t('≈ {c} por pieza (estimado)', {c: dolares(((m.precio.entrada ?? 0) * 6000 + (m.precio.salida ?? 0) * 900) / 1e6)}));
+  : m.precio?.entrada != null || m.precio?.salida != null
+    ? (m.precio.entrada === 0 && m.precio.salida === 0 ? t('Gratis') : t('≈ {c} por pieza (estimado)', {c: dolares(((m.precio.entrada ?? 0) * 6000 + (m.precio.salida ?? 0) * 900) / 1e6)}))
+    : '');
 export let MODELOS_IA = null;
-export const olvidarModelosIA = () => { MODELOS_IA = null; }; // tras restaurar una copia (puede traer otra clave)
+const MODELOS_PROV = {}; // modelos por proveedor
+const NOMBRES_MODELO = {}; // id → nombre bonito (para el historial tras cambiar de proveedor)
+const DRAFT_MODELO = {}; // modelo elegido antes de guardar la clave de un proveedor
+export const olvidarModelosIA = () => {
+  MODELOS_IA = null;
+  for (const k of Object.keys(MODELOS_PROV)) delete MODELOS_PROV[k];
+};
 // lo que NO sabe hacer un modelo, en pocas palabras (vacío si lo hace todo)
 const limitesModelo = (m) => [m.vision ? '' : t('no ve fotos'), m.estructurada ? '' : t('sin formato fijo')].filter(Boolean);
 export const modeloIA = (id) => MODELOS_IA?.find((m) => m.id === (id || D.ia?.modelo)) || null;
 // nombre legible de un modelo («Claude Haiku 5.5») si ya tenemos el catálogo; si no, su identificador
-export const nombreModelo = (id) => MODELOS_IA?.find((m) => m.id === id)?.nombre || id || '';
-export async function modelosIA(forzar = false) {
-  if (!MODELOS_IA || forzar) MODELOS_IA = await api('GET', 'api/ia/modelos');
-  return MODELOS_IA;
+export const nombreModelo = (id) => MODELOS_IA?.find((m) => m.id === id)?.nombre || NOMBRES_MODELO[id] || id || '';
+export async function modelosIA(forzar = false, proveedor = null) {
+  const prov = proveedor || D.ia?.proveedor || 'opencode';
+  if (!MODELOS_PROV[prov] || forzar) {
+    const qs = new URLSearchParams();
+    if (prov) qs.set('proveedor', prov);
+    if (forzar) qs.set('forzar', '1');
+    const lista = await api('GET', `api/ia/modelos?${qs}`);
+    MODELOS_PROV[prov] = lista;
+    for (const m of lista) NOMBRES_MODELO[m.id] = m.nombre;
+  }
+  if (!proveedor || prov === D.ia?.proveedor) MODELOS_IA = MODELOS_PROV[prov];
+  return MODELOS_PROV[prov];
 }
 
 // cuánto razona el modelo antes de responder (tabla ajustes «ia_razonar»); con lo que significa para el modelo elegido
@@ -100,9 +184,13 @@ export const RAZONAR = {
   medio: {nombre: 'Medio', sub: 'Piensa más: para placas raras o serigrafías difíciles. Tarda y cuesta más.'},
   mucho: {nombre: 'Mucho', sub: 'Lo máximo que admita el modelo. Lento y bastante más caro: solo si lo demás falla.'},
 };
-// lo que pide la app al modelo con cada nivel (igual que server/ia.mjs → esfuerzoPara)
+// lo que pide la app al modelo con cada nivel (igual que server/proveedores.mjs → esfuerzoPara)
 function esfuerzoDe(m, nivel) {
   const l = m?.esfuerzos || [];
+  if (m?.proveedor === 'google' && m?.modoRazonar === 'presupuesto') {
+    if (nivel === 'poco') return String(m.id || '').includes('pro') ? t('presupuesto mínimo') : t('sin pensamiento');
+    return t(nivel === 'medio' ? 'pensamiento corto' : 'pensamiento largo');
+  }
   if (m?.api === 'messages' && nivel === 'poco') return t('sin pensamiento');
   if (!l.length) return m?.api === 'messages' ? t(nivel === 'medio' ? 'pensamiento corto' : 'pensamiento largo') : t('lo que decida el modelo');
   return nivel === 'mucho' ? l[l.length - 1] : nivel === 'medio' ? (l.includes('medium') ? 'medium' : l[Math.floor((l.length - 1) / 2)]) : l[0];
@@ -119,61 +207,211 @@ function bloqueRazonar(m) {
     ${nota ? `<p class="ayuda">${nota}</p>` : ''}`;
 }
 
-// configuración: clave (nunca se vuelve a mostrar) y modelo, elegido de los que el catálogo de Go marca con fotos
-// y salida estructurada. Al guardar, el servidor valida el formato y hace una llamada mínima de prueba.
-export async function iaAjustes() {
+const MAX_MODELOS_VISTA = 40;
+function htmlListaModelos(prov, lista, modeloActual, fallo = '') {
+  if (!lista.length) {
+    if (prov === 'compatible' && !fallo) return `<p class="ayuda">${t('Pulsa «Detectar modelos» tras escribir la dirección para listar los que tiene tu servidor, o escribe el nombre arriba.')}</p>`;
+    return `<p class="mal">${esc(fallo || t('No hay modelos disponibles'))}</p>`;
+  }
+  const q = norm(ui.iaBuscar || '');
+  const filtrada = lista.filter((m) => (!ui.iaSoloVision || m.vision) && (!q || norm(`${m.nombre} ${m.id} ${m.descripcion}`).includes(q)));
+  if (!filtrada.length) return `<p class="ayuda">${t('Ningún modelo coincide con ese filtro.')}</p>`;
+  const visibles = ui.iaVerTodos ? filtrada : filtrada.slice(0, MAX_MODELOS_VISTA);
+  const faltan = filtrada.length - visibles.length;
+  return `<div class="ia-modelos" role="radiogroup" aria-label="${esc(t('Modelo de siempre'))}">${visibles.map((m) => {
+    const coste = costePieza(m);
+    return `<label class="ia-modelo"><input type="radio" name="ia-modelo" value="${esc(m.id)}" ${m.id === modeloActual ? 'checked' : ''}>
+      <span><span class="nombre">${esc(m.nombre)}${m.recomendado ? `<span class="gris">${t(' · recomendado')}</span>` : ''}</span>
+      ${coste ? `<span class="sub">${esc(coste)}</span>` : ''}
+      ${m.vision ? '' : `<span class="sub aviso">${t('No ve fotos: solo sirve con texto, y no puede con «Varias piezas en una foto».')}</span>`}
+      ${m.estructurada ? '' : `<span class="sub aviso">${t('Sin formato fijo: la app saca los datos de su texto. Falla más y deja más cosas por comprobar.')}</span>`}
+      ${m.descripcion ? `<span class="sub">${esc(t(m.descripcion))}</span>` : ''}</span></label>`;
+  }).join('')}</div>
+  ${faltan > 0 ? `<div class="acciones"><button class="btn mini" type="button" id="ia-modelos-todos">${t('Mostrar los {n} restantes', {n: faltan})}</button></div>` : ''}`;
+}
+
+export function renderListaModelosIA() {
+  const cont = $('#ia-modelos-lista');
+  if (!cont) return;
+  const prov = ui.iaProv || D.ia?.proveedor || 'opencode';
+  const pInfo = D.ia?.proveedores?.[prov] || {};
+  const modeloActual = DRAFT_MODELO[prov] || pInfo.modelo || '';
+  cont.innerHTML = htmlListaModelos(prov, MODELOS_PROV[prov] || [], modeloActual);
+}
+
+// configuración: proveedor, clave o URL local, CLI de suscripción, y modelo (cada proveedor guarda su configuración)
+export async function iaAjustes(provElegido = null, {forzarClis = false} = {}) {
   const zona = $('#ia-ajustes');
   if (!zona) return;
-  let cfg, lista = [], fallo = '';
-  try { cfg = await api('GET', 'api/ia/config'); } catch (err) { zona.innerHTML = `<p class="mal">${esc(err.message)}</p>`; return; }
-  try { lista = await modelosIA(true); } catch (err) { fallo = err.message; }
-  const origen = {web: t('guardada en la app'), entorno: t('de la variable IA_CLAVE del servidor')}[cfg.origen_clave];
-  const fuera = cfg.modelo && lista.length && !lista.some((m) => m.id === cfg.modelo);
-  zona.innerHTML = `${cabIA(t('Configuración de la IA'), t('Proveedor: OpenCode Go. Salen todos sus modelos de chat; los que no ven fotos o no devuelven datos con formato fijo llevan el aviso.'))}
-    <section class="caja bloque-caja ia-bloque">
-      <h3>${t('Modelo de siempre')}</h3>
-      <p class="ayuda">${t('Toca otro para cambiarlo. Se comprueba al momento con tu clave: no hace falta volver a ponerla.')}</p>
-      ${lista.length ? `<div class="ia-modelos" role="radiogroup" aria-label="${esc(t('Modelo de siempre'))}">${lista.map((m) => `
-        <label class="ia-modelo"><input type="radio" name="ia-modelo" value="${esc(m.id)}" ${m.id === cfg.modelo ? 'checked' : ''}>
-          <span><span class="nombre">${esc(m.nombre)}${m.recomendado ? `<span class="gris">${t(' · recomendado')}</span>` : ''}</span>
-          <span class="sub">${esc(costePieza(m))}</span>
-          ${m.vision ? '' : `<span class="sub aviso">${t('No ve fotos: solo sirve con texto, y no puede con «Varias piezas en una foto».')}</span>`}
-          ${m.estructurada ? '' : `<span class="sub aviso">${t('Sin formato fijo: la app saca los datos de su texto. Falla más y deja más cosas por comprobar.')}</span>`}
-          <span class="sub">${esc(m.descripcion)}</span></span></label>`).join('')}</div>`
-        : `<p class="mal">${esc(fallo || t('No hay modelos disponibles'))}</p>`}
-      ${fuera ? `<p class="aviso">${t('El modelo actual («{m}») ya no está en el catálogo: elige otro.', {m: esc(cfg.modelo)})}</p>` : ''}
-      <p class="ayuda" id="ia-modelo-estado" role="status"></p>
-    </section>
-    <section class="caja bloque-caja ia-bloque" id="ia-razonar-zona">${bloqueRazonar(lista.find((m) => m.id === cfg.modelo))}</section>
-    <section class="caja bloque-caja ia-bloque">
-      <h3>${t('Clave de OpenCode Go')}</h3>
-      <p>${cfg.clave ? `${esc(cfg.clave)} · ${esc(origen)}` : `<span class="mal">${t('Sin clave: la IA no funciona hasta que pongas una.')}</span>`}</p>
-      ${cfg.clave ? `<div class="acciones"><button class="btn" type="button" id="ia-cambiar-clave">${t('Cambiar clave')}</button></div>` : ''}
-      <form id="form-ia-config" class="form sin-pad" autocomplete="off" ${cfg.clave ? 'hidden' : ''}>
-        <label>${cfg.clave ? t('Clave nueva') : t('Clave')}
-          <input name="clave" type="password" autocomplete="off" spellcheck="false" minlength="16" maxlength="300" pattern="[!-~]{16,300}"
-            placeholder="${esc(t('Pega aquí la clave de tu suscripción a Go'))}" required>
-          <span class="ayuda">${t('La encontrarás en la consola de OpenCode (suscripción Go). La app la guarda en su base de datos y no la vuelve a enseñar; ojo: va dentro de las copias de seguridad.')}</span></label>
+  let cfg;
+  try { cfg = await api('GET', `api/ia/config${forzarClis ? '?forzar=1' : ''}`); D.ia = cfg; } catch (err) { zona.innerHTML = `<p class="mal">${esc(err.message)}</p>`; return; }
+  const prov = provElegido || ui.iaProv || cfg.proveedor || 'opencode';
+  ui.iaProv = prov;
+  const pObj = PROVEEDORES_UI.find((p) => p.id === prov) || PROVEEDORES_UI[0];
+  const pInfo = cfg.proveedores?.[prov] || {};
+  const cliInfo = pObj.esCli ? (cfg.clis?.[prov] || {}) : null;
+  const modeloActual = DRAFT_MODELO[prov] || pInfo.modelo || '';
+  let lista = [], fallo = '';
+  try { lista = await modelosIA(false, prov); } catch (err) { fallo = err.message; }
+  const origen = {web: t('guardada en la app'), entorno: t('de la variable IA_CLAVE del servidor')}[pInfo.origen_clave];
+  const fuera = modeloActual && lista.length && !lista.some((m) => m.id === modeloActual);
+
+  const bloqueConexion = pObj.esCli ? `<section class="caja bloque-caja ia-bloque">
+      <h3>${esc(t(pObj.nombre))}</h3>
+      <p class="ayuda">${t(pObj.ayudaCli)}</p>
+      <div class="ia-cli-estado">
+        ${cliInfo?.instalado
+          ? `<span class="ok">${cliInfo.version ? t('Instalado en este equipo ({v})', {v: esc(cliInfo.version)}) : t('Instalado en este equipo')}</span>
+             <code>${esc(cliInfo.comando || pObj.comando)}</code>`
+          : `<span class="mal">${t('No se encontró el comando «{c}» en este equipo.', {c: esc(pObj.comando)})}</span>
+             <span class="ayuda">${t('Instalar:')} <code>${esc(pObj.paquete)}</code></span>`}
+        <span class="ayuda">${t('Iniciar sesión:')} <code>${esc(pObj.comandoLogin)}</code></span>
+      </div>
+      <form id="form-ia-config" class="form sin-pad" autocomplete="off" data-prov="${prov}" data-cli="1">
+        <div class="acciones">
+          <button class="btn" type="button" id="ia-cli-recargar">${t('Volver a detectar')}</button>
+          <button class="btn prim" type="submit">${pInfo.activa ? t('Volver a comprobar') : t('Probar y activar')}</button>
+          ${pInfo.configurada ? `<button class="btn peligro" type="button" id="ia-quitar-config">${t('Desactivar')}</button>` : ''}
+        </div>
+      </form>
+    </section>`
+    : prov === 'compatible' ? `<section class="caja bloque-caja ia-bloque">
+      <h3>${t('Servidor compatible con OpenAI')}</h3>
+      <p class="ayuda">${t('Para Ollama, LM Studio, vLLM o cualquier API compatible con OpenAI (/v1). Si la app corre dentro de Docker, usa la IP del equipo o http://host.docker.internal:11434/v1.')}</p>
+      <div class="ia-presets">
+        <span class="ayuda">${t('Rellenar rápido:')}</span>
+        <button class="btn mini" type="button" data-ia-url-preset="http://localhost:11434/v1">Ollama (:11434)</button>
+        <button class="btn mini" type="button" data-ia-url-preset="http://localhost:1234/v1">LM Studio (:1234)</button>
+      </div>
+      <form id="form-ia-config" class="form sin-pad" autocomplete="off" data-prov="compatible">
+        <label>${t('Dirección del servidor (URL)')}
+          <input name="base_url" type="url" maxlength="500" required value="${esc(pInfo.base_url || '')}" placeholder="http://localhost:11434/v1">
+        </label>
+        <label>${t('Modelo')}
+          <input name="modelo" maxlength="160" required value="${esc(modeloActual)}" placeholder="${esc(t('qwen2.5vl:7b · gemma3:12b · llama3.2-vision'))}">
+        </label>
+        <label>${t('Clave (opcional)')}
+          <input name="clave" type="password" autocomplete="off" spellcheck="false" maxlength="500"
+            placeholder="${esc(pInfo.clave ? t('Guardada ({c}) · escribe otra para cambiarla', {c: pInfo.clave}) : t(pObj.placeholderClave))}">
+          <span class="ayuda">${t(pObj.ayudaClave)}</span>
+        </label>
+        <div class="acciones">
+          <button class="btn" type="button" id="ia-detectar-modelos">${t('Detectar modelos')}</button>
+          <button class="btn prim" type="submit">${t('Probar y guardar')}</button>
+          ${pInfo.configurada ? `<button class="btn peligro" type="button" id="ia-quitar-config">${t('Quitar configuración')}</button>` : ''}
+        </div>
+      </form>
+    </section>`
+    : `<section class="caja bloque-caja ia-bloque">
+      <h3>${t('Clave de {p}', {p: esc(t(pObj.nombre))})}</h3>
+      <p>${pInfo.clave ? `${esc(pInfo.clave)} · ${esc(origen)}` : `<span class="mal">${t('Sin clave: la IA no funciona hasta que pongas una.')}</span>`}</p>
+      ${pInfo.clave ? `<div class="acciones"><button class="btn" type="button" id="ia-cambiar-clave">${t('Cambiar clave')}</button></div>` : ''}
+      <form id="form-ia-config" class="form sin-pad" autocomplete="off" data-prov="${prov}" ${pInfo.clave ? 'hidden' : ''}>
+        <label>${pInfo.clave ? t('Clave nueva') : t('Clave')}
+          <input name="clave" type="password" autocomplete="off" spellcheck="false" minlength="8" maxlength="500" pattern="[!-~]{8,500}"
+            placeholder="${esc(t(pObj.placeholderClave))}" required>
+          <span class="ayuda">${t(pObj.ayudaClave)}</span></label>
         <div class="acciones">
           <button class="btn prim" type="submit">${t('Probar y guardar')}</button>
-          ${cfg.origen_clave === 'web' ? `<button class="btn peligro" type="button" id="ia-quitar">${t('Quitar la clave')}</button>` : ''}
+          ${pInfo.origen_clave === 'web' ? `<button class="btn peligro" type="button" id="ia-quitar">${t('Quitar la clave')}</button>` : ''}
         </div>
       </form>
     </section>`;
+
+  const tarjetaProv = (p) => {
+    const st = cfg.proveedores?.[p.id] || {};
+    const cli = p.esCli ? cfg.clis?.[p.id] : null;
+    const esActivo = cfg.activa && cfg.proveedor === p.id;
+    const seleccionado = p.id === prov;
+    const etq = esActivo ? `<span class="ams-etiqueta ams-etiqueta--ok">${t('Activo')}</span>`
+      : st.activa ? `<span class="ams-etiqueta">${t('Configurado')}</span>`
+      : cli?.instalado ? `<span class="ams-etiqueta">${t('Detectado')}</span>` : '';
+    return `<button type="button" class="ia-prov${seleccionado ? ' on' : ''}" data-ia-prov="${p.id}" aria-pressed="${seleccionado}">
+      <span class="ia-prov-cab"><span class="nombre">${esc(t(p.nombre))}</span>${etq}</span>
+      <span class="sub">${esc(t(p.sub))}</span>
+    </button>`;
+  };
+  const provsApi = PROVEEDORES_UI.filter((p) => !p.esCli);
+  const provsCli = PROVEEDORES_UI.filter((p) => p.esCli);
+  const phManual = {
+    openai: 'gpt-6-luna', anthropic: 'claude-sonnet-5-5', google: 'gemini-3.8-flash',
+    openrouter: 'openai/gpt-6-luna', 'codex-cli': 'gpt-6.2-sol', 'claude-cli': 'sonnet', 'gemini-cli': 'gemini-3.8-flash',
+  }[pObj.id] || 'gpt-6-luna';
+
+  zona.innerHTML = `${cabIA(t('Configuración de la IA'), t('Elige el proveedor de IA y su modelo. Puedes usar claves de API, un servidor local o tu suscripción mediante CLI en este equipo.'))}
+    <section class="caja bloque-caja ia-bloque">
+      <h3>${t('Proveedor')}</h3>
+      <h4 class="ia-provs-sub">${t('Claves de API y servidores locales')}</h4>
+      <div class="ia-provs" role="group" aria-label="${esc(t('Claves de API y servidores locales'))}">
+        ${provsApi.map(tarjetaProv).join('')}
+      </div>
+      <h4 class="ia-provs-sub">${t('Tu suscripción (CLI local en este equipo)')}</h4>
+      <div class="ia-provs" role="group" aria-label="${esc(t('Tu suscripción (CLI local en este equipo)'))}">
+        ${provsCli.map(tarjetaProv).join('')}
+      </div>
+      ${pInfo.activa && cfg.proveedor !== prov ? `<div class="ia-activar-barra">
+        <span>${t('{p} ya está configurado ({m}).', {p: esc(t(pObj.nombre)), m: esc(nombreModelo(pInfo.modelo))})}</span>
+        <button class="btn prim" type="button" id="ia-activar-prov" data-prov="${prov}">${t('Usar {p}', {p: esc(t(pObj.nombre))})}</button>
+      </div>` : ''}
+    </section>
+    ${bloqueConexion}
+    <section class="caja bloque-caja ia-bloque" id="ia-modelos-zona">
+      <div class="ia-modelos-cab">
+        <h3>${t('Modelo de siempre')}</h3>
+        ${(prov !== 'compatible' && !pObj.esCli) || (prov === 'compatible' && pInfo.base_url) ? `<button class="btn mini" type="button" id="ia-modelos-recargar">${t('Actualizar lista')}</button>` : ''}
+      </div>
+      <p class="ayuda">${pInfo.activa
+        ? (pObj.esCli ? t('Toca otro para cambiarlo. Se comprueba al momento con tu CLI local.') : t('Toca otro para cambiarlo. Se comprueba al momento con tu configuración: no hace falta volver a poner la clave.'))
+        : (pObj.esCli ? t('Elige un modelo y pulsa «Probar y activar» arriba para comprobarlo.') : t('Elige un modelo y guarda la configuración arriba para probarlo.'))}</p>
+      ${lista.length > 10 ? `<div class="ia-filtros-mod">
+        <input id="ia-modelo-buscar" class="buscar-mini" type="search" placeholder="${esc(t('Buscar modelo…'))}" value="${esc(ui.iaBuscar || '')}" autocomplete="off" aria-label="${esc(t('Buscar modelo'))}">
+        <label class="check ia-solo-vision"><input type="checkbox" id="ia-modelo-vision" ${ui.iaSoloVision ? 'checked' : ''}> ${t('Solo con visión')}</label>
+      </div>` : ''}
+      <div id="ia-modelos-lista">${htmlListaModelos(prov, lista, modeloActual, fallo)}</div>
+      ${fuera && prov !== 'compatible' ? `<p class="aviso">${t('El modelo actual («{m}») no está en esta lista (puede seguir funcionando si el proveedor lo admite).', {m: esc(modeloActual)})}</p>` : ''}
+      ${pObj.permiteManual && prov !== 'compatible' ? `<details class="plegable ia-manual"><summary>${t('Usar otro identificador de modelo')}</summary><div class="plegable-cuerpo">
+        <form id="form-ia-modelo-manual" class="form sin-pad" autocomplete="off">
+          <label>${t('Identificador del modelo')}<input name="modelo" maxlength="160" required value="${esc(fuera ? modeloActual : '')}" placeholder="${esc(phManual)}"></label>
+          <div class="acciones"><button class="btn prim mini" type="submit">${t('Probar y guardar modelo')}</button></div>
+        </form></div></details>` : ''}
+      <p class="ayuda" id="ia-modelo-estado" role="status"></p>
+    </section>
+    <section class="caja bloque-caja ia-bloque" id="ia-razonar-zona">${bloqueRazonar(lista.find((m) => m.id === modeloActual) || null)}</section>`;
 }
 
-// cambiar el modelo de siempre con un toque: se comprueba con la clave guardada; si falla, vuelve al anterior
+// cambiar el modelo de siempre con un toque: si el proveedor está configurado se comprueba y activa; si aún no, se recuerda para al guardar
 export async function cambiarModeloIA(radio) {
+  const prov = ui.iaProv || D.ia?.proveedor || 'opencode';
+  const pObj = PROVEEDORES_UI.find((p) => p.id === prov);
+  const pInfo = D.ia?.proveedores?.[prov] || {};
   const estado = $('#ia-modelo-estado'), radios = [...document.querySelectorAll('input[name=ia-modelo]')];
-  const anterior = D.ia?.modelo;
+  const mObj = (MODELOS_PROV[prov] || []).find((m) => m.id === radio.value);
+  const z = $('#ia-razonar-zona');
+  if (!pInfo.activa) {
+    DRAFT_MODELO[prov] = radio.value;
+    if (prov === 'compatible') { const inp = $('#form-ia-config [name=modelo]'); if (inp) inp.value = radio.value; }
+    if (z) z.innerHTML = bloqueRazonar(mObj || null);
+    if (estado) {
+      estado.className = 'ayuda';
+      estado.textContent = pObj?.esCli
+        ? t('Elegido: {m}. Pulsa «Probar y activar» arriba para comprobarlo.', {m: mObj?.nombre || radio.value})
+        : t('Elegido: {m}. Pulsa «Probar y guardar» arriba para comprobarlo.', {m: mObj?.nombre || radio.value});
+    }
+    return;
+  }
+  const anterior = pInfo.modelo;
+  const eraActivo = D.ia?.proveedor === prov;
   radios.forEach((r) => (r.disabled = true));
   estado.className = 'ayuda';
-  estado.textContent = t('Comprobando con OpenCode Go…');
+  estado.textContent = t('Comprobando con {p}…', {p: t(nombreProveedor(prov))});
   try {
-    D.ia = await api('PUT', 'api/ia/config', {modelo: radio.value});
-    const z = $('#ia-razonar-zona');
-    if (z) z.innerHTML = bloqueRazonar((MODELOS_IA || []).find((m) => m.id === radio.value));
-    estado.textContent = t('Listo: {m} es ahora el modelo de siempre.', {m: radio.closest('label').querySelector('.nombre').firstChild.textContent});
+    D.ia = await api('PUT', 'api/ia/config', {proveedor: prov, modelo: radio.value});
+    delete DRAFT_MODELO[prov];
+    if (MODELOS_PROV[prov]) MODELOS_IA = MODELOS_PROV[prov];
+    if (prov === 'compatible') { const inp = $('#form-ia-config [name=modelo]'); if (inp) inp.value = radio.value; }
+    if (!eraActivo) { await iaAjustes(prov); return; }
+    if (z) z.innerHTML = bloqueRazonar(mObj || null);
+    estado.textContent = t('Listo: {m} es ahora el modelo de siempre.', {m: mObj?.nombre || radio.value});
   } catch (err) {
     estado.className = 'mal';
     estado.textContent = err.message;
@@ -183,12 +421,119 @@ export async function cambiarModeloIA(radio) {
 }
 
 export async function guardarAjustesIA(form) {
-  const clave = String(new FormData(form).get('clave') || '').trim();
-  if (!/^[!-~]{16,300}$/.test(clave)) throw new Error(t('La clave no tiene buen formato (16–300 caracteres, sin espacios)'));
-  toast(t('Comprobando con OpenCode Go…'));
-  D.ia = await api('PUT', 'api/ia/config', {clave});
-  toast(t('Clave comprobada y guardada'));
-  location.hash = '#/ia';
+  const prov = form.dataset.prov || ui.iaProv || D.ia?.proveedor || 'opencode';
+  const fd = new FormData(form);
+  const body = {proveedor: prov};
+  if (form.dataset.cli === '1') {
+    const elegido = DRAFT_MODELO[prov] || document.querySelector('input[name=ia-modelo]:checked')?.value;
+    if (elegido) body.modelo = elegido;
+  } else if (prov === 'compatible') {
+    const base_url = String(fd.get('base_url') || '').trim();
+    const modelo = String(fd.get('modelo') || '').trim();
+    const clave = String(fd.get('clave') || '').trim();
+    if (!base_url) throw new Error(t('Falta la dirección del servidor.'));
+    if (!modelo) throw new Error(t('Indica el identificador del modelo.'));
+    body.base_url = base_url;
+    body.modelo = modelo;
+    if (clave) body.clave = clave;
+  } else {
+    const clave = String(fd.get('clave') || '').trim();
+    if (!/^[!-~]{8,500}$/.test(clave)) throw new Error(t('La clave no tiene buen formato (8–500 caracteres, sin espacios)'));
+    body.clave = clave;
+    const elegido = DRAFT_MODELO[prov] || document.querySelector('input[name=ia-modelo]:checked')?.value;
+    if (elegido) body.modelo = elegido;
+  }
+  toast(t('Comprobando con {p}…', {p: t(nombreProveedor(prov))}));
+  D.ia = await api('PUT', 'api/ia/config', body);
+  delete DRAFT_MODELO[prov];
+  delete MODELOS_PROV[prov];
+  await modelosIA(false, prov).catch(() => {});
+  toast(t('Configuración comprobada y guardada'));
+  if (location.hash === '#/ia/ajustes') location.hash = '#/ia';
+  else await iaAjustes(prov);
+}
+
+export async function activarProveedorIA(boton) {
+  const prov = boton.dataset.prov;
+  boton.disabled = true;
+  toast(t('Comprobando con {p}…', {p: t(nombreProveedor(prov))}));
+  D.ia = await api('PUT', 'api/ia/config', {proveedor: prov});
+  MODELOS_IA = MODELOS_PROV[prov] || null;
+  if (!MODELOS_IA) await modelosIA(false, prov).catch(() => {});
+  toast(t('Proveedor activo: {p}', {p: t(nombreProveedor(prov))}));
+  await iaAjustes(prov);
+}
+
+export async function detectarModelosIA(boton) {
+  const form = $('#form-ia-config');
+  if (!form) return;
+  const fd = new FormData(form);
+  const base_url = String(fd.get('base_url') || '').trim();
+  const clave = String(fd.get('clave') || '').trim();
+  if (!base_url) throw new Error(t('Escribe la dirección del servidor antes de detectar modelos'));
+  const textoOrig = boton.textContent;
+  boton.disabled = true;
+  boton.textContent = t('Detectando…');
+  try {
+    const lista = await api('POST', 'api/ia/modelos', {proveedor: 'compatible', base_url, ...(clave ? {clave} : {}), forzar: true});
+    MODELOS_PROV.compatible = lista;
+    for (const m of lista) NOMBRES_MODELO[m.id] = m.nombre;
+    if (D.ia?.proveedor === 'compatible') MODELOS_IA = lista;
+    const inp = form.querySelector('[name=modelo]');
+    if (inp && !inp.value.trim() && lista.length) { inp.value = lista[0].id; DRAFT_MODELO.compatible = lista[0].id; }
+    renderListaModelosIA();
+    toast(lista.length ? t('{n} encontrados', {n: plural(lista.length, 'modelo')}) : t('El servidor respondió, pero no devolvió ningún modelo'), !lista.length);
+  } finally {
+    boton.disabled = false;
+    boton.textContent = textoOrig;
+  }
+}
+
+export async function recargarClisIA(boton) {
+  const prov = ui.iaProv || D.ia?.proveedor || 'codex-cli';
+  boton.disabled = true;
+  try {
+    await iaAjustes(prov, {forzarClis: true});
+    toast(t('Detección actualizada'));
+  } finally {
+    boton.disabled = false;
+  }
+}
+
+export async function recargarModelosIA(boton) {
+  const prov = ui.iaProv || D.ia?.proveedor || 'opencode';
+  boton.disabled = true;
+  const textoOrig = boton.textContent;
+  boton.textContent = t('Actualizando…');
+  try {
+    await modelosIA(true, prov);
+    await iaAjustes(prov);
+    toast(t('Lista de modelos actualizada'));
+  } finally {
+    boton.disabled = false;
+    boton.textContent = textoOrig;
+  }
+}
+
+export async function guardarModeloManualIA(form) {
+  const prov = ui.iaProv || D.ia?.proveedor || 'opencode';
+  const modelo = String(new FormData(form).get('modelo') || '').trim();
+  if (!modelo) throw new Error(t('Indica el identificador del modelo.'));
+  const pInfo = D.ia?.proveedores?.[prov] || {};
+  if (!pInfo.activa) {
+    const pObj = PROVEEDORES_UI.find((p) => p.id === prov);
+    DRAFT_MODELO[prov] = modelo;
+    toast(pObj?.esCli
+      ? t('Modelo elegido: {m}. Pulsa «Probar y activar» arriba para comprobarlo.', {m: modelo})
+      : t('Modelo elegido: {m}. Pon la clave arriba para probarlo.', {m: modelo}));
+    await iaAjustes(prov);
+    return;
+  }
+  toast(t('Comprobando con {p}…', {p: t(nombreProveedor(prov))}));
+  D.ia = await api('PUT', 'api/ia/config', {proveedor: prov, modelo});
+  delete DRAFT_MODELO[prov];
+  toast(t('Listo: {m} es ahora el modelo de siempre.', {m: modelo}));
+  await iaAjustes(prov);
 }
 
 // rellena el desplegable «Modelo para esta pieza» de la pantalla de alta
@@ -198,13 +543,15 @@ export async function llenarModelosAlta() {
   try {
     const lista = await modelosIA();
     const actual = lista.find((m) => m.id === D.ia?.modelo);
+    const coste = (m) => { const c = costePieza(m); return c ? ` · ${c}` : ''; };
     if (actual) {
-      sel.options[0].textContent = t('El de siempre ({m})', {m: `${actual.nombre} · ${costePieza(actual)}`});
+      sel.options[0].textContent = t('El de siempre ({m})', {m: `${actual.nombre}${coste(actual)}`});
       const a = $('#ia-modelo-siempre');
       if (a) a.textContent = actual.nombre;
     }
-    sel.insertAdjacentHTML('beforeend', lista.filter((m) => m.id !== D.ia?.modelo && (!sel.dataset.soloFotos || m.vision))
-      .map((m) => `<option value="${esc(m.id)}">${esc(m.nombre)}${limitesModelo(m).length ? ` (${limitesModelo(m).join(', ')})` : ''} · ${esc(costePieza(m))}</option>`).join(''));
+    const candidatos = lista.filter((m) => m.id !== D.ia?.modelo && (!sel.dataset.soloFotos || m.vision)).slice(0, 60);
+    sel.insertAdjacentHTML('beforeend', candidatos
+      .map((m) => `<option value="${esc(m.id)}">${esc(m.nombre)}${limitesModelo(m).length ? ` (${limitesModelo(m).join(', ')})` : ''}${esc(coste(m))}</option>`).join(''));
     avisoModeloAlta();
   } catch {}
 }

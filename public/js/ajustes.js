@@ -1,7 +1,7 @@
 // CircuitBin · ajustes.js — Ajustes: menú, categorías, tipos, sitios, uniformar formato, datos y copias.
 import {$, CATS, D, api, aplicarIdioma, aplicarTema, cabIA, cargar, conColor, confirmar, esc, marcaCat, migas, norm, plural, t, tamano, toast, ubicaciones, ui, vacio} from './base.js';
 import {CUENTA_PEND, ajRegistro, histCargar, regCargar} from './actividad.js';
-import {RAZONAR, nombreModelo, olvidarModelosIA} from './ia.js';
+import {RAZONAR, nombreModelo, nombreProveedor, olvidarModelosIA} from './ia.js';
 import {cajetin} from './fichas.js';
 import {contadores, route} from './app.js';
 import {etqCat} from './piezas.js';
@@ -25,7 +25,7 @@ export function vAjustes(sec) {
   return `<div class="plano aj-menu">
       ${cabIA(t('Ajustes'), t('Lo que cambies aquí se ve al momento en el inventario y el glosario.'))}
       ${grupo(t('IA'), [
-        fila('#/ajustes/ia', t('Modelo y clave'), D.ia?.activa ? `${t('Conectada')} · ${esc(nombreModelo(D.ia.modelo))} · ${t('razona {nivel}', {nivel: esc(razNom)})} · ${t('clave')} ${esc(D.ia.clave)}` : `<span class="mal">${t('Sin clave')}</span>`),
+        fila('#/ajustes/ia', t('Proveedor y modelo'), D.ia?.activa ? `${esc(t(nombreProveedor(D.ia.proveedor)))} · ${esc(nombreModelo(D.ia.modelo))} · ${t('razona {nivel}', {nivel: esc(razNom)})}${D.ia.clave ? ` · ${t('clave')} ${esc(D.ia.clave)}` : ''}` : `<span class="mal">${t('Sin configurar')}</span>`),
         fila('#/pendientes', t('Cambios pendientes'), `${pend}${t('correcciones y piezas nuevas que dejaste a medias')}`)])}
       ${grupo(t('Catálogo'), [
         fila('#/ajustes/categorias', t('Categorías'), `${plural(D.categorias.length, 'categoría')} · ${t('renombrar, ordenar, añadir, borrar')}`),

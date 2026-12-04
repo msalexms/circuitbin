@@ -136,7 +136,7 @@ export function tambien(query, aqui) {
 // la caja azul: lo principal de la pantalla es añadir piezas con la IA (solo escritorio; en el móvil, el «+»)
 function cajaIA() {
   if (!D.ia?.activa) return `<section class="caja-ia solo-escritorio"><span class="caja-ia-ico">${ICO.camara}</span>
-    <div><b class="caja-ia-t">${t('Añadir con IA')}</b><p>${t('Pon tu clave de OpenCode Go y la IA identificará tus piezas por foto: nombre, tipo y pines.')}</p></div>
+    <div><b class="caja-ia-t">${t('Añadir con IA')}</b><p>${t('Configura un proveedor de IA y la IA identificará tus piezas por foto: nombre, tipo y pines.')}</p></div>
     <div class="caja-ia-bot"><a class="btn blanco" href="#/ia/ajustes">${t('Configurar la IA')}</a></div></section>`;
   return `<section class="caja-ia solo-escritorio"><span class="caja-ia-ico">${ICO.camara}</span>
     <div><b class="caja-ia-t">${t('Añadir con IA')}</b><p>${t('Haz una foto a una pieza (o a varias a la vez): la IA propone nombre, tipo y pines, y tú lo revisas antes de guardar.')}
@@ -223,7 +223,8 @@ function barraSel() {
   const n = selIds().length, ia = D.ia?.activa;
   if (ui.selIA) {
     const m = (MODELOS_IA || []).find((x) => x.id === D.ia?.modelo);
-    const coste = m?.coste_medio?.dolares ?? (m ? ((m.precio.entrada ?? 0) * 6000 + (m.precio.salida ?? 0) * 900) / 1e6 : null);
+    const coste = m?.coste_medio?.dolares ?? (m && (m.precio?.entrada != null || m.precio?.salida != null)
+      ? ((m.precio.entrada ?? 0) * 6000 + (m.precio.salida ?? 0) * 900) / 1e6 : null);
     return `<div class="sel-barra sel-barra-ia" id="sel-barra" role="region" aria-label="${esc(t('Corregir con IA las elegidas'))}">
       <p><strong>${t('Corregir {piezas} con IA.', {piezas: piezasTxt(n)})}</strong> ${n > MAX_LOTE_IA ? `<span class="mal">${t('Como mucho {max} a la vez.', {max: MAX_LOTE_IA})}</span>`
         : t('Una consulta por pieza{coste}; después revisas los cambios de todas en una pantalla.', {coste: coste != null ? t(' (≈ {c} en total)', {c: dolares(coste * n)}) : ''})}</p>
