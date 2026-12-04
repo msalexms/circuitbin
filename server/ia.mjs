@@ -1,41 +1,38 @@
 // IA: «Añadir con IA» — a partir de una foto y/o un texto, el modelo propone la pieza (y su ficha si el tipo es nuevo).
 // Nada se guarda en el inventario sin que el usuario confirme la propuesta (tabla ia_tareas, docs/modelo-datos.md).
 //
-// Proveedor: OpenCode Go, llamado como indica su documentación para aplicaciones («These AI SDK packages are for
-// applications calling Go directly»): AI SDK v7 con el paquete que el propio catálogo de Go asigna a cada modelo
-// (GET https://opencode.ai/inference/go/v1/models → api.<tipo>.sdk.aisdk). Soportados: chat-completions
-// (@ai-sdk/openai-compatible) y messages (@ai-sdk/anthropic).
+// Proveedores soportados (server/proveedores.mjs): OpenCode Go, OpenAI, Anthropic, Google Gemini, OpenRouter y
+// servidores locales o compatibles con la API de OpenAI (Ollama, LM Studio, URL propia).
 //
 // Guardarraíles:
-//   1. se ofrecen todos los modelos de chat del catálogo, cada uno con lo que sabe hacer: «vision» (entiende fotos) y
-//      «estructurada» (salida con formato fijo). A uno sin fotos no se le manda la foto (hace falta texto); a uno sin
-//      formato fijo se le pide JSON en el texto y se aprovecha con rescatar() (falla más: se avisa al elegirlo);
+//   1. Cada modelo indica si ve fotos («vision») y si admite salida con esquema fijo («estructurada»). A uno sin fotos
+//      no se le manda la foto (hace falta texto); a uno sin formato fijo (o si lo rechaza) se le pide JSON en texto y
+//      se aprovecha con rescatar();
 //   2. salida estructurada con un esquema cerrado (zod): categorías, funciones de pin y tipos existentes son enums
 //      sacados de la base de datos; si la respuesta no cumple el esquema, el SDK la rechaza y se reintenta una vez;
 //   3. normalizar() recorta longitudes y limpia lo que llega (también lo que corrige el usuario antes de guardar);
-//   4. la clave y el modelo se validan (formato, modelo en el catálogo y una llamada de prueba) antes de guardarse.
+//   4. la clave, la dirección y el modelo se validan y se prueban con una llamada mínima antes de guardarse.
 //
-// Configuración: desde la web (tabla ia_config). Si no hay nada, variables de entorno IA_CLAVE / IA_MODELO.
-//   IA_BASE  solo para pruebas: sustituye https://opencode.ai/inference/go (catálogo y llamadas) por un servidor simulado.
+// Configuración: desde la web (tablas ia_config e ia_proveedores). Si no hay nada guardado para un proveedor,
+// variables de entorno IA_PROVEEDOR / IA_CLAVE / IA_MODELO / IA_URL (o IA_BASE para pruebas / compatible).
 import {readFile} from 'node:fs/promises';
-import {generateText, Output, NoObjectGeneratedError, NoOutputGeneratedError, APICallError} from 'ai';
-import {createOpenAICompatible} from '@ai-sdk/openai-compatible';
-import {createAnthropic} from '@ai-sdk/anthropic';
+import {generateText, Output, NoObjectGeneratedError, NoOutputGeneratedError} from 'ai';
 import {z} from 'zod';
 import {fichaUniforme, datosUniformes, guiaEstilo, separarPines} from './formato.mjs';
 import {vocabularios} from './uniformar.mjs';
+import {
+  ORDEN_PROVEEDORES, PROVEEDORES, crearModeloSDK, elegirModeloDefecto, esClaveValida, esProveedor,
+  esfuerzoPara, explicarError, extraerJson, infoProveedor, limpiarCacheModelos, listarModelos, nombreProveedor,
+  normalizarUrl, opcionesLlamada, opcionesPrueba, rechazaEstructurada, rechazaPensar, resolverModelo,
+} from './proveedores.mjs';
+import {estadoClis, llamarCli, probarCli} from './cli.mjs';
 
-const GO = 'https://opencode.ai/inference/go';
-const BASE = (process.env.IA_BASE || GO).replace(/\/$/, '');
-const UA = 'circuitbin/1.0 (electronics inventory; ai-sdk)'; // OpenCode pide que los clientes se identifiquen con su nombre
+export {extraerJson, esfuerzoPara, PROVEEDORES, nombreProveedor, esProveedor, normalizarUrl, limpiarCacheModelos, estadoClis};
+
 const idiomaDe = (db) => (db.prepare("SELECT valor FROM ajustes WHERE clave = 'idioma'").get()?.valor === 'es' ? 'es' : 'en');
 const reglaIdioma = (lang) => (lang === 'es'
   ? 'Todo en español de España.'
   : 'Write ALL human-readable fields (component name, summary, pin uses, pin notes, warnings, data keys/values, doubts, and quick-reply options) in clear, concise English.');
-const MODELO_DEF = 'claude-haiku-5-5';
-const ESPERA_MS = 150_000;
-const APIS = ['chat-completions', 'messages'];
-const CLAVE_OK = /^[\x21-\x7e]{16,300}$/; // imprimible, sin espacios (la tabla ia_config tiene la misma regla)
 
 const txt = (v, max = 500) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const arr = (v) => (Array.isArray(v) ? v : v ? [v] : []);
@@ -46,106 +43,85 @@ const paresDe = (v) => (Array.isArray(v) ? v : Object.entries(v || {}))
   .map((p) => (typeof p === 'string' ? p.split(/:\s*/, 2) : Array.isArray(p) ? p : [p?.dato ?? p?.clave, p?.valor]))
   .map(([k, val]) => [txt(k, 60), txt(val, 200)]).filter(([k, val]) => k && val && !VACIO.test(val)).slice(0, 30);
 
+const envProveedor = () => (esProveedor(process.env.IA_PROVEEDOR) ? process.env.IA_PROVEEDOR : 'opencode');
+const envBaseUrl = (prov) => (prov === 'compatible' ? (process.env.IA_URL || process.env.IA_BASE || '') : '');
+const mascarar = (clave) => (clave ? (clave.length <= 4 ? '…' : `…${clave.slice(-4)}`) : null);
+
 // ---------- configuración ----------
-export function config(db) {
-  const f = db.prepare('SELECT clave, modelo FROM ia_config WHERE id = 1').get() || {};
-  return {
-    clave: f.clave || process.env.IA_CLAVE || '',
-    modelo: f.modelo || process.env.IA_MODELO || MODELO_DEF,
-    origen: f.clave ? 'web' : process.env.IA_CLAVE ? 'entorno' : null,
-  };
+export function config(db, provId = null) {
+  const cfg = db.prepare('SELECT proveedor FROM ia_config WHERE id = 1').get() || {};
+  const provEnv = envProveedor();
+  const proveedor = esProveedor(provId) ? provId : esProveedor(cfg.proveedor) ? cfg.proveedor : provEnv;
+  const fila = db.prepare('SELECT clave, modelo, base_url FROM ia_proveedores WHERE proveedor = ?').get(proveedor);
+  const f = fila || {};
+  const usaEnv = proveedor === provEnv;
+  const info = infoProveedor(proveedor);
+  const clave = info.esCli ? '' : (f.clave || (usaEnv ? process.env.IA_CLAVE || '' : ''));
+  const baseUrl = info.esCli ? '' : (f.base_url || (usaEnv ? envBaseUrl(proveedor) : ''));
+  const modelo = f.modelo || (usaEnv && process.env.IA_MODELO ? process.env.IA_MODELO : '') || info.modeloDef || '';
+  const origen = info.esCli ? null : (f.clave ? 'web' : (usaEnv && process.env.IA_CLAVE ? 'entorno' : null));
+  const activa = info.esCli
+    ? !!(fila || (usaEnv && process.env.IA_PROVEEDOR === proveedor))
+    : info.requiereUrl ? !!(baseUrl && modelo) : !!clave;
+  return {proveedor, clave, modelo, baseUrl: baseUrl || null, origen, activa};
 }
-// lo que puede ver la web: nunca la clave entera
+
+// lo que puede ver la web: nunca ninguna clave entera
 export function estado(db) {
   const c = config(db);
-  return {activa: !!c.clave, modelo: c.modelo, clave: c.clave ? `…${c.clave.slice(-4)}` : null, origen_clave: c.origen};
-}
-
-// ---------- catálogo de modelos (público, sin clave) ----------
-let cache = {t: 0, lista: null};
-const rebase = (u) => String(u).replace(GO, BASE);
-export async function modelos({forzar = false} = {}) {
-  if (!forzar && cache.lista && Date.now() - cache.t < 3600_000) return cache.lista;
-  let j;
-  try {
-    const r = await fetch(`${BASE}/v1/models`, {headers: {'user-agent': UA}, signal: AbortSignal.timeout(15_000)});
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    j = await r.json();
-  } catch (e) {
-    if (cache.lista) return cache.lista; // sin red: la última lista buena
-    throw new Error(`No se pudo leer el catálogo de modelos de OpenCode Go (${e.message})`);
+  const proveedores = {};
+  for (const id of ORDEN_PROVEEDORES) {
+    const p = config(db, id);
+    const info = infoProveedor(id);
+    const fila = db.prepare('SELECT 1 FROM ia_proveedores WHERE proveedor = ?').get(id);
+    proveedores[id] = {
+      id,
+      nombre: info.nombre,
+      activa: p.activa,
+      configurada: !!fila || p.activa,
+      modelo: p.modelo,
+      clave: mascarar(p.clave),
+      origen_clave: p.origen,
+      base_url: p.baseUrl,
+      requiere_clave: info.requiereClave,
+      requiere_url: info.requiereUrl,
+      permite_manual: info.permiteManual,
+      es_cli: !!info.esCli,
+    };
   }
-  const lista = arr(j.data).map((m) => {
-    const api = APIS.find((k) => m.api?.[k]?.base_url);
-    const vision = arr(m.modalities?.input).includes('image/jpeg');
-    // fuera: los gratuitos (solo funcionan dentro de OpenCode) y los «contributor» (entrenan con lo que les mandas)
-    if (!api || m.type !== 'chat' || /free|contributor/.test(m.id)) return null;
-    return {id: m.id, nombre: m.name || m.id, descripcion: txt(m.description, 200), api, base_url: rebase(m.api[api].base_url),
-      vision, estructurada: m.capabilities?.structured_output === true, // lo que sabe hacer: la web lo avisa al elegirlo
-      precio: {entrada: m.cost?.text?.input?.price ?? null, salida: m.cost?.text?.output?.price ?? null},
-      // modelos que «piensan» antes de responder: el esfuerzo más bajo que admiten (el catálogo los da de menos a más)
-      razona: m.capabilities?.reasoning?.supported === true, esfuerzos: arr(m.capabilities?.reasoning?.effort).map(String),
-      max_salida: Number(m.limit?.output) || null};
-  }).filter(Boolean).sort((a, b) => (b.vision + b.estructurada) - (a.vision + a.estructurada)
-    || (a.precio.entrada ?? 99) - (b.precio.entrada ?? 99) || a.nombre.localeCompare(b.nombre));
-  cache = {t: Date.now(), lista};
-  return lista;
-}
-
-// el modelo del AI SDK con el paquete que indica el catálogo; fetch propio para que vayan nuestras cabeceras
-// (el SDK pone su propio user-agent y OpenCode pide el del cliente, más un id de sesión estable)
-function crearModelo(m, clave, sesion) {
-  const fetchPropio = (url, init = {}) => {
-    const h = new Headers(init.headers);
-    h.set('user-agent', UA);
-    h.set('x-opencode-session', sesion);
-    if (m.api === 'messages') h.set('authorization', `Bearer ${clave}`); // además del x-api-key de Anthropic
-    return fetch(url, {...init, headers: h});
+  return {
+    activa: c.activa,
+    proveedor: c.proveedor,
+    proveedor_nombre: nombreProveedor(c.proveedor),
+    modelo: c.modelo,
+    clave: mascarar(c.clave),
+    origen_clave: c.origen,
+    base_url: c.baseUrl,
+    es_cli: !!infoProveedor(c.proveedor).esCli,
+    proveedores,
   };
-  if (m.api === 'chat-completions')
-    return createOpenAICompatible({name: 'opencode-go', baseURL: m.base_url, apiKey: clave, supportsStructuredOutputs: m.estructurada, fetch: fetchPropio})(m.id);
-  return createAnthropic({baseURL: m.base_url, apiKey: clave, fetch: fetchPropio})(m.id);
 }
 
-// límite de respuesta y razonamiento de cada llamada. Los modelos que razonan gastan tokens pensando antes de escribir
-// la ficha: con el límite justo, se quedaban sin sitio y devolvían una respuesta vacía («No output generated»). A esos se
-// les pide el esfuerzo de razonamiento más bajo que admiten y se les da más margen.
-// Cuánto razona (Ajustes → IA, tabla ajustes «ia_razonar»): poco (por defecto), medio o mucho.
-//   · API chat-completions: el nivel de esfuerzo del catálogo (poco = el más bajo, medio = el de en medio, mucho = el máximo).
-//   · API messages (tipo Claude): poco = sin «pensamiento» (lo más barato); medio y mucho = pensamiento con presupuesto.
-// Más razonamiento: más margen de respuesta y más tiempo de espera.
+// ---------- catálogo de modelos ----------
+export async function modelos(db, {proveedor = null, clave = null, baseUrl = null, forzar = false} = {}) {
+  const c = config(db, proveedor);
+  const claveFinal = clave !== null ? String(clave).trim() : c.clave;
+  const urlFinal = baseUrl !== null ? (String(baseUrl).trim() ? normalizarUrl(baseUrl) : null) : c.baseUrl;
+  return listarModelos(c.proveedor, {clave: claveFinal, baseUrl: urlFinal, forzar});
+}
+
+// ---------- razonamiento, errores y llamadas ----------
 const NIVELES_RAZONAR = ['poco', 'medio', 'mucho'];
 const nivelRazonar = (db) => {
   const v = db.prepare("SELECT valor FROM ajustes WHERE clave = 'ia_razonar'").get()?.valor;
   return NIVELES_RAZONAR.includes(v) ? v : 'poco';
 };
-export function esfuerzoPara(m, nivel) {
-  const l = arr(m.esfuerzos);
-  if (!m.razona || !l.length) return null;
-  if (nivel === 'mucho') return l[l.length - 1];
-  if (nivel === 'medio') return l.includes('medium') ? 'medium' : l[Math.floor((l.length - 1) / 2)];
-  return l[0];
-}
-const PRESUPUESTO = {medio: 4000, mucho: 16000}; // tokens de pensamiento (API messages)
-const ESPERA = {poco: ESPERA_MS, medio: 240_000, mucho: 360_000};
-function opcionesLlamada(m, nivel = 'poco') {
-  const tope = !m.razona ? 6000 : {poco: 24000, medio: 32000, mucho: 64000}[nivel];
-  const o = {maxOutputTokens: m.max_salida ? Math.min(tope, m.max_salida) : tope, abortSignal: AbortSignal.timeout(ESPERA[nivel] || ESPERA_MS)};
-  const esfuerzo = esfuerzoPara(m, nivel);
-  if (m.api === 'chat-completions' && esfuerzo) o.providerOptions = {openaiCompatible: {reasoningEffort: esfuerzo}};
-  // tipo Claude: si el catálogo le da niveles de esfuerzo, piensa «adaptativo» y lo regula el esfuerzo (los Claude nuevos no
-  // admiten el pensamiento con presupuesto: el SDK lo cambiaba solo, avisando en cada llamada); si no, con presupuesto de tokens
-  if (m.api === 'messages' && m.razona && PRESUPUESTO[nivel])
-    o.providerOptions = {anthropic: esfuerzo ? {thinking: {type: 'adaptive'}, effort: esfuerzo}
-      : {thinking: {type: 'enabled', budgetTokens: Math.min(PRESUPUESTO[nivel], Math.floor(o.maxOutputTokens / 2))}}};
-  return o;
-}
-// con pensamiento, algunos modelos tipo Claude rechazan la salida con formato fijo (400): se repite en «poco»
-const rechazaPensar = (e, m, nivel) => nivel !== 'poco' && m.api === 'messages' && APICallError.isInstance(e?.lastError ?? e) && (e?.lastError ?? e).statusCode === 400;
+
 // el modelo respondió pero sin contenido (se le acabó el sitio pensando, o cortó): se reintenta una vez
 export class SinRespuesta extends Error {
   constructor(r) {
     super('sin respuesta');
+    this.name = 'SinRespuesta';
     this.fin = r?.finishReason || r?.finalStep?.finishReason || '?';
     this.razonamiento = r?.usage?.reasoningTokens ?? r?.usage?.outputTokenDetails?.reasoningTokens ?? null;
     this.texto = r?.text || '';
@@ -156,14 +132,29 @@ function salidaDe(r) {
   try { return r.output; } catch (e) { if (NoOutputGeneratedError.isInstance(e)) throw new SinRespuesta(r); throw e; }
 }
 // un modelo sin formato fijo respondió, pero no con el JSON pedido (lleva el texto y el uso, como NoObjectGeneratedError)
-export class SinFormato extends Error { constructor(text, usage) { super('La respuesta no es el JSON pedido'); this.text = text; this.usage = usage; } }
+export class SinFormato extends Error {
+  constructor(text, usage) {
+    super('La respuesta no es el JSON pedido');
+    this.name = 'SinFormato';
+    this.text = text;
+    this.usage = usage;
+  }
+}
 const reintentable = (e) => NoObjectGeneratedError.isInstance(e) || e instanceof SinFormato || e instanceof SinRespuesta || NoOutputGeneratedError.isInstance(e);
 
 // una llamada al modelo que devuelve un objeto. Con salida estructurada, el SDK valida el esquema. Sin ella, se le pide
 // JSON dentro del texto (con el esquema escrito en las instrucciones) y se saca de ahí: quien llama lo limpia.
 const formaJson = (schema) => { try { return JSON.stringify(z.toJSONSchema(schema)); } catch { return ''; } };
-async function llamar(m, clave, sesion, {system, messages, schema, name, description}, nivel) {
-  const base = {model: crearModelo(m, clave, sesion), messages, ...opcionesLlamada(m, nivel), maxRetries: 1};
+async function llamar(m, {clave, baseUrl}, sesion, {system, messages, schema, name, description}, nivel, {sinRazonar = false} = {}) {
+  if (m.api === 'cli') {
+    const r = await llamarCli(m, {system, messages, schema}, nivel, {sinRazonar});
+    if (!String(r.text || '').trim()) throw new SinRespuesta({text: '', usage: r.uso});
+    const salida = extraerJson(r.text);
+    if (!salida || typeof salida !== 'object') throw new SinFormato(r.text, r.uso);
+    return {salida, uso: r.uso};
+  }
+  const opts = opcionesLlamada(m, nivel, {sinRazonar});
+  const base = {model: crearModeloSDK(m, {clave, baseUrl, sesion}), messages, ...opts, maxRetries: 1};
   if (m.estructurada) {
     const r = await generateText({...base, system, output: Output.object({schema, name, description})});
     return {salida: salidaDe(r), uso: r.totalUsage ?? r.usage};
@@ -178,23 +169,6 @@ async function llamar(m, clave, sesion, {system, messages, schema, name, descrip
 }
 const anotarSinRespuesta = (m, e, intento) => console.warn(`[ia] ${m.id}: sin respuesta (intento ${intento}; fin: ${e.fin ?? '?'}; `
   + `razonamiento: ${e.razonamiento ?? '?'} tokens; texto: ${(e.texto || '').length} caracteres)`);
-
-// errores en español y sin detalles internos
-function explicar(e) {
-  if (e?.lastError) e = e.lastError; // RetryError del SDK («Failed after N attempts»): interesa el último error real
-  if (NoObjectGeneratedError.isInstance(e) || e instanceof SinFormato) return 'El modelo no devolvió una respuesta con el formato correcto (2 intentos). Prueba otra vez u otro modelo.';
-  if (e instanceof SinRespuesta || NoOutputGeneratedError.isInstance(e)) return e.fin === 'length'
-    ? 'El modelo se quedó sin espacio pensando y no llegó a escribir la respuesta (2 intentos). Prueba otra vez o elige otro modelo en Ajustes → IA.'
-    : 'El modelo terminó sin dar ninguna respuesta (2 intentos). Prueba otra vez o elige otro modelo en Ajustes → IA.';
-  if (APICallError.isInstance(e)) {
-    if (e.statusCode === 401 || e.statusCode === 403) return 'OpenCode Go rechaza la clave (o no da acceso a ese modelo). Revísala en la configuración.';
-    if (e.statusCode === 429) return 'Has llegado al límite de uso de OpenCode Go por ahora. Prueba más tarde.';
-    if (e.statusCode === 400) return `OpenCode Go no acepta la petición para este modelo: ${txt(e.responseBody || e.message, 200)}`;
-    return `OpenCode Go respondió ${e.statusCode ?? 'con un error'}: ${txt(e.message, 200)}`;
-  }
-  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return 'El modelo ha tardado demasiado.';
-  return txt(e?.message || String(e), 300);
-}
 
 // ---------- contexto, instrucciones y esquema ----------
 function contexto(db) {
@@ -253,7 +227,7 @@ function esquema(ctx) {
   const dato = z.object({dato: z.string(), valor: z.string()});
   return z.object({
     nombre: z.string().describe('Nombre concreto de la pieza'),
-    tipo_existente: z.enum(ctx.tipos.map((t) => t.id)).nullable().describe('id de un tipo de la lista, o null'),
+    tipo_existente: (ctx.tipos.length ? z.enum(ctx.tipos.map((t) => t.id)) : z.string()).nullable().describe('id de un tipo de la lista, o null'),
     tipo_nuevo: z.object({
       nombre: z.string(), categoria: z.enum(ctx.categorias.map((c) => c.id)), resumen: z.string(), voltaje: z.string(),
       interfaz: z.array(z.string()), alias: z.array(z.string()),
@@ -314,22 +288,33 @@ export function normalizar(db, p) {
 }
 
 // ---------- llamadas ----------
-// el modelo de la tarea: el elegido para esa pieza en concreto (si lo hay) o el de la configuración
-async function modeloElegido(db, idTarea = null) {
-  const c = config(db);
-  if (!c.clave) throw new Error('Falta la clave de OpenCode Go: ponla en Ajustes → IA.');
+async function modeloElegido(db, idTarea = null, provTarea = null) {
+  const c = provTarea && config(db, provTarea).activa ? config(db, provTarea) : config(db);
+  if (!c.activa) {
+    if (infoProveedor(c.proveedor).esCli) {
+      throw new Error(`Activa ${nombreProveedor(c.proveedor)} en Ajustes → IA antes de usarlo.`);
+    }
+    throw new Error(c.proveedor === 'compatible'
+      ? 'Falta configurar la dirección y el modelo del servidor compatible en Ajustes → IA.'
+      : `Falta la clave de ${nombreProveedor(c.proveedor)}: ponla en Ajustes → IA.`);
+  }
   const id = idTarea || c.modelo;
-  const m = (await modelos()).find((x) => x.id === id);
-  if (!m) throw new Error(`El modelo «${id}» no está en el catálogo de OpenCode Go: elige otro en la configuración.`);
-  return {m, clave: c.clave};
+  const m = await resolverModelo(c.proveedor, id, {clave: c.clave, baseUrl: c.baseUrl});
+  if (!m) {
+    throw new Error(`El modelo «${id}» no está en el catálogo de ${nombreProveedor(c.proveedor)}: elige otro en la configuración.`);
+  }
+  return {m, clave: c.clave, baseUrl: c.baseUrl, proveedor: c.proveedor};
 }
-// para validar el modelo que pide la web para una pieza concreta
-export const modeloValido = async (id) => (await modelos()).some((x) => x.id === id);
-// lo que sabe hacer el modelo que se va a usar (el pedido o el de siempre); null si no se puede saber (sin catálogo)
-export async function infoModelo(db, id = null) {
-  try { return (await modelos()).find((x) => x.id === (id || config(db).modelo)) || null; } catch { return null; }
+export async function modeloValido(db, id, provId = null) {
+  const c = config(db, provId);
+  return !!(await resolverModelo(c.proveedor, id, {clave: c.clave, baseUrl: c.baseUrl}));
 }
-export const MODELO_RECOMENDADO = MODELO_DEF;
+export async function infoModelo(db, id = null, provId = null) {
+  try {
+    const c = config(db, provId);
+    return await resolverModelo(c.proveedor, id || c.modelo, {clave: c.clave, baseUrl: c.baseUrl});
+  } catch { return null; }
+}
 
 // una propuesta interna ([pin, uso, función], [dato, valor]) con la forma del esquema, para dársela al modelo como
 // «su» respuesta anterior en una vuelta de revisión
@@ -348,8 +333,9 @@ const textoRonda = (r) => ['He revisado tu propuesta (la de arriba ya lleva mis 
   ...(r.extra ? [`Además: ${r.extra}`] : []),
   'Rehaz la propuesta completa con esto en cuenta.'].join('\n');
 
-// coste aproximado de la consulta con los precios del catálogo (dólares por millón de tokens)
+// coste aproximado de la consulta con los precios del catálogo (dólares por millón de tokens); null si el proveedor no da precios
 function coste(m, uso) {
+  if (m.precio?.entrada == null && m.precio?.salida == null) return null;
   const e = Number(uso?.inputTokens) || 0, s = Number(uso?.outputTokens) || 0;
   if (!e && !s) return null;
   const dolares = (e * (m.precio.entrada ?? 0) + s * (m.precio.salida ?? 0)) / 1e6;
@@ -360,7 +346,7 @@ function coste(m, uso) {
 const parteFoto = (f) => ({type: 'file', mediaType: 'image/jpeg', data: {type: 'data', data: f}});
 
 async function proponer(db, entrada, foto, sesion, mas = {}) {
-  const {m, clave} = await modeloElegido(db, entrada.modelo);
+  const {m, clave, baseUrl, proveedor} = await modeloElegido(db, entrada.modelo, entrada.proveedor);
   const ctx = contexto(db);
   const extras = m.vision ? arr(mas.extra) : [];
   const contenido = [{type: 'text', text: entrada.texto || `Identifica la pieza de ${extras.length ? `las ${extras.length + 1} fotos (son la misma pieza)` : 'la foto'}.`}];
@@ -373,40 +359,34 @@ async function proponer(db, entrada, foto, sesion, mas = {}) {
     const suyas = m.vision ? arr(arr(mas.rondas)[i]) : []; // las fotos que el usuario añadió al contestar
     mensajes.push({role: 'user', content: suyas.length ? [{type: 'text', text: textoRonda(r)}, ...suyas.map(parteFoto)] : textoRonda({...r, fotos: []})});
   });
-  let error, nivel = nivelRazonar(db);
-  for (let intento = 1; intento <= 2; intento++) {
+  let error, nivel = nivelRazonar(db), sinRazonar = false, mActual = m, formatos = 0;
+  for (let paso = 1; paso <= 4; paso++) {
+    const opts = opcionesLlamada(mActual, nivel, {sinRazonar});
     try {
-      const r = await llamar(m, clave, sesion, {system: instrucciones(ctx, idiomaDe(db)), messages: mensajes, schema: esquema(ctx), name: 'pieza',
-        description: 'Propuesta para dar de alta una pieza de electrónica'}, nivel);
-      // sin formato fijo, la respuesta pasa por el rescate (envoltorios, campos que faltan: cada arreglo queda como duda)
-      const propuesta = m.estructurada ? normalizar(db, r.salida) : rescatarObjeto(db, ctx, r.salida);
+      const r = await llamar(mActual, {clave, baseUrl}, sesion, {system: instrucciones(ctx, idiomaDe(db)), messages: mensajes, schema: esquema(ctx), name: 'pieza',
+        description: 'Propuesta para dar de alta una pieza de electrónica'}, nivel, {sinRazonar});
+      // sin formato fijo ni en CLI, la respuesta pasa por el rescate (envoltorios, campos que faltan: cada arreglo queda como duda)
+      const propuesta = mActual.estructurada && mActual.api !== 'cli' ? normalizar(db, r.salida) : rescatarObjeto(db, ctx, r.salida);
       if (!propuesta) throw new SinFormato(JSON.stringify(r.salida), r.uso);
-      return {propuesta: {...propuesta, coste: coste(m, r.uso)}, modelo: m.id};
+      return {propuesta: {...propuesta, coste: coste(mActual, r.uso)}, modelo: mActual.id};
     } catch (e) {
       error = e;
-      if (rechazaPensar(e, m, nivel)) { console.warn(`[ia] ${m.id}: no admite razonar «${nivel}» con formato fijo; se repite en «poco»`); nivel = 'poco'; continue; }
-      if (!reintentable(e)) break; // solo se reintenta si el formato no era correcto o no hubo respuesta
-      if (e instanceof SinRespuesta) { anotarSinRespuesta(m, e, intento); continue; }
+      if (rechazaPensar(e, opts)) { console.warn(`[ia] ${mActual.id}: no admite razonar «${nivel}»; se repite sin razonamiento`); sinRazonar = true; continue; }
+      if (rechazaEstructurada(e, mActual)) { console.warn(`[ia] ${mActual.id}: no admite salida estructurada; se repite pidiendo JSON en texto`); mActual = {...mActual, estructurada: false}; continue; }
+      if (!reintentable(e) || ++formatos >= 2) break; // solo se reintenta si el formato no era correcto o no hubo respuesta
+      if (e instanceof SinRespuesta) { anotarSinRespuesta(mActual, e, formatos); continue; }
       // diagnóstico: qué devolvió el modelo y por qué no valía (sin la foto ni la clave)
-      console.warn(`[ia] ${m.id}: formato no válido (intento ${intento}): ${txt(e.cause?.message || e.message, 400)}`);
-      console.warn(`[ia] ${m.id}: texto devuelto: ${txt(e.text, 800) || '(vacío)'}`);
+      console.warn(`[ia] ${mActual.id}: formato no válido (intento ${formatos}): ${txt(e.cause?.message || e.message, 400)}`);
+      console.warn(`[ia] ${mActual.id}: texto devuelto: ${txt(e.text, 800) || '(vacío)'}`);
       // rescate: muchos modelos devuelven casi lo pedido (sin un campo, envuelto, con ```json…)
       const rescatada = rescatar(db, ctx, e.text);
       if (rescatada) {
-        console.warn(`[ia] ${m.id}: propuesta rescatada (${rescatada.dudas.length} dudas)`);
-        return {propuesta: {...rescatada, coste: coste(m, e.usage)}, modelo: m.id};
+        console.warn(`[ia] ${mActual.id}: propuesta rescatada (${rescatada.dudas.length} dudas)`);
+        return {propuesta: {...rescatada, coste: coste(mActual, e.usage)}, modelo: mActual.id};
       }
     }
   }
-  throw new Error(explicar(error));
-}
-
-// saca el JSON de un texto aunque venga con ```json … ``` o con texto alrededor; null si no hay
-export function extraerJson(texto) {
-  const s = String(texto || '').replace(/```(?:json)?/gi, '');
-  const a = s.indexOf('{'), b = s.lastIndexOf('}');
-  if (a < 0 || b <= a) return null;
-  try { return JSON.parse(s.slice(a, b + 1)); } catch { return null; }
+  throw new Error(explicarError(error, proveedor));
 }
 
 // segunda barrera: si la respuesta no cumple el esquema estricto pero es aprovechable, se normaliza y cada corrección
@@ -439,37 +419,100 @@ function rescatarObjeto(db, ctx, p) {
   return propuesta;
 }
 
-// comprueba una clave y un modelo con una llamada mínima (unos pocos tokens) antes de guardarlos
-export async function probar(clave, modeloId) {
-  if (!CLAVE_OK.test(clave || '')) throw new Error('La clave no tiene buen formato (16–300 caracteres, sin espacios).');
-  const m = (await modelos()).find((x) => x.id === modeloId);
-  if (!m) throw new Error('Ese modelo no está en el catálogo de OpenCode Go.');
+// comprueba credenciales y modelo de un proveedor con una llamada mínima (unos pocos tokens) antes de guardarlos
+export async function probar({proveedor = 'opencode', clave = '', modelo = '', baseUrl = null} = {}) {
+  if (!esProveedor(proveedor)) throw new Error('Ese proveedor de IA no existe.');
+  const info = infoProveedor(proveedor);
+  const claveLimpia = info.esCli ? '' : String(clave || '').trim();
+  const baseUrlNorm = info.requiereUrl ? normalizarUrl(baseUrl) : (!info.esCli && baseUrl ? normalizarUrl(baseUrl) : null);
+  if (info.requiereClave && !claveLimpia) throw new Error(`Falta la clave de ${info.nombre}.`);
+  if (claveLimpia && !esClaveValida(proveedor, claveLimpia)) {
+    throw new Error(proveedor === 'compatible'
+      ? 'La clave no tiene buen formato (sin espacios, máx. 500 caracteres).'
+      : 'La clave no tiene buen formato (8–500 caracteres, sin espacios).');
+  }
+  let modeloId = String(modelo || '').trim();
+  if (!modeloId) {
+    let lista = [];
+    try { lista = await listarModelos(proveedor, {clave: claveLimpia, baseUrl: baseUrlNorm, forzar: true}); } catch (e) {
+      if (proveedor === 'opencode' || proveedor === 'compatible') throw e;
+    }
+    modeloId = elegirModeloDefecto(proveedor, lista);
+    if (!modeloId) throw new Error('Indica el identificador del modelo.');
+  }
+  const m = await resolverModelo(proveedor, modeloId, {clave: claveLimpia, baseUrl: baseUrlNorm});
+  if (!m) {
+    throw new Error(proveedor === 'opencode'
+      ? 'Ese modelo no está en el catálogo de OpenCode Go.'
+      : 'El identificador del modelo no es válido.');
+  }
   try {
-    await generateText({model: crearModelo(m, clave, 'circuitbin-prueba'), prompt: 'Responde solo: ok', maxOutputTokens: 200, maxRetries: 0,
-      abortSignal: AbortSignal.timeout(60_000)});
-  } catch (e) { throw new Error(explicar(e)); }
-  return m;
+    if (m.api === 'cli') {
+      await probarCli(m);
+    } else {
+      await generateText({
+        model: crearModeloSDK(m, {clave: claveLimpia, baseUrl: baseUrlNorm, sesion: 'circuitbin-prueba'}),
+        prompt: 'Responde solo: ok',
+        ...opcionesPrueba(m),
+      });
+    }
+  } catch (e) { throw new Error(m.api === 'cli' ? e.message : explicarError(e, proveedor)); }
+  return {m, modelo: m.id, baseUrl: baseUrlNorm};
 }
 
-// guarda la configuración que llega de la web; si cambia la clave o el modelo, primero se prueban juntos
-export async function guardarConfig(db, {clave, modelo, quitarClave} = {}) {
-  const actual = db.prepare('SELECT clave, modelo FROM ia_config WHERE id = 1').get();
+// guarda la configuración que llega de la web; mantiene los datos de cada proveedor por separado para poder cambiar entre ellos
+export async function guardarConfig(db, {proveedor, clave, modelo, base_url, quitarClave, quitarConfig} = {}) {
+  const prov = proveedor ? String(proveedor).trim() : config(db).proveedor;
+  if (!esProveedor(prov)) throw new Error('Ese proveedor de IA no existe.');
+  const info = infoProveedor(prov);
+  const actual = db.prepare('SELECT clave, modelo, base_url FROM ia_proveedores WHERE proveedor = ?').get(prov) || {};
+
+  if (quitarConfig) {
+    db.prepare('DELETE FROM ia_proveedores WHERE proveedor = ?').run(prov);
+    const activo = db.prepare('SELECT proveedor FROM ia_config WHERE id = 1').get()?.proveedor;
+    if (activo === prov) db.prepare("UPDATE ia_config SET proveedor = NULL, actualizado = datetime('now') WHERE id = 1").run();
+    limpiarCacheModelos(prov);
+    return estado(db);
+  }
   if (quitarClave) {
-    db.prepare("UPDATE ia_config SET clave = NULL, actualizado = datetime('now') WHERE id = 1").run();
+    if (actual.clave !== undefined) db.prepare("UPDATE ia_proveedores SET clave = NULL, actualizado = datetime('now') WHERE proveedor = ?").run(prov);
+    limpiarCacheModelos(prov);
     return estado(db);
   }
-  const nuevaClave = clave ? String(clave).trim() : null;
-  const claveFinal = nuevaClave || config(db).clave;
-  const modeloFinal = modelo ? String(modelo) : config(db).modelo;
-  if (!claveFinal) {
-    // sin clave todavía: solo se puede elegir el modelo (que tiene que estar en el catálogo)
-    if (!(await modelos()).some((x) => x.id === modeloFinal)) throw new Error('Ese modelo no está en el catálogo.');
-    db.prepare("UPDATE ia_config SET modelo = ?, actualizado = datetime('now') WHERE id = 1").run(modeloFinal);
+
+  const esCli = !!info.esCli;
+  const previo = config(db, prov);
+  const nuevaClave = !esCli && clave !== undefined ? String(clave).trim() : null;
+  const claveFinal = esCli ? '' : (clave !== undefined ? nuevaClave : (actual.clave || previo.clave || ''));
+  const nuevaUrl = !esCli && base_url !== undefined ? (String(base_url).trim() ? normalizarUrl(base_url) : null) : undefined;
+  const urlFinal = info.requiereUrl ? (nuevaUrl !== undefined ? nuevaUrl : (actual.base_url || previo.baseUrl || '')) : null;
+  const modeloExplicito = modelo ? String(modelo).trim() : '';
+  const modeloGuardado = actual.modelo || (prov === envProveedor() ? process.env.IA_MODELO || '' : '');
+  const modeloFinal = modeloExplicito || modeloGuardado || (claveFinal || urlFinal || esCli ? '' : info.modeloDef || '');
+
+  const tieneCredenciales = esCli ? true : (info.requiereUrl ? !!(urlFinal && (modeloExplicito || modeloGuardado)) : !!claveFinal);
+  if (!tieneCredenciales) {
+    if (info.requiereUrl && !urlFinal) throw new Error('Falta la dirección del servidor.');
+    if (info.requiereUrl && !(modeloExplicito || modeloGuardado)) throw new Error('Indica el identificador del modelo.');
+    // sin clave todavía: solo se puede elegir el modelo (en el catálogo o con formato válido)
+    const modCheck = modeloFinal || info.modeloDef;
+    if (modCheck) {
+      const m = await resolverModelo(prov, modCheck, {clave: '', baseUrl: urlFinal});
+      if (!m) throw new Error('Ese modelo no está en el catálogo.');
+    }
+    db.prepare(`INSERT INTO ia_proveedores (proveedor, clave, modelo, base_url, actualizado) VALUES (?, NULL, ?, ?, datetime('now'))
+      ON CONFLICT(proveedor) DO UPDATE SET modelo = excluded.modelo, base_url = excluded.base_url, actualizado = datetime('now')`)
+      .run(prov, modeloFinal || null, urlFinal);
     return estado(db);
   }
-  await probar(claveFinal, modeloFinal);
-  db.prepare("UPDATE ia_config SET clave = ?, modelo = ?, actualizado = datetime('now') WHERE id = 1")
-    .run(nuevaClave || actual.clave, modeloFinal);
+
+  const probado = await probar({proveedor: prov, clave: claveFinal, modelo: modeloFinal, baseUrl: urlFinal});
+  const clavePersistida = esCli ? null : (clave !== undefined ? (nuevaClave || null) : (actual.clave || null));
+  db.prepare(`INSERT INTO ia_proveedores (proveedor, clave, modelo, base_url, actualizado) VALUES (?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(proveedor) DO UPDATE SET clave = excluded.clave, modelo = excluded.modelo, base_url = excluded.base_url, actualizado = datetime('now')`)
+    .run(prov, clavePersistida, probado.modelo, probado.baseUrl);
+  db.prepare("UPDATE ia_config SET proveedor = ?, actualizado = datetime('now') WHERE id = 1").run(prov);
+  if (clave !== undefined || nuevaUrl !== undefined) limpiarCacheModelos(prov);
   return estado(db);
 }
 
@@ -540,7 +583,7 @@ const fichaSalida = (f) => ({nombre: f.nombre, categoria: f.categoria, resumen: 
 
 // pide la revisión y devuelve {propuesta: {objetivo, actual, nueva, cambios, motivos, dudas, confianza, coste}, modelo}
 async function proponerRevision(db, entrada, foto, sesion, mas = {}) {
-  const {m, clave} = await modeloElegido(db, entrada.modelo);
+  const {m, clave, baseUrl, proveedor} = await modeloElegido(db, entrada.modelo, entrada.proveedor);
   const {diferencias, estadoActual} = await import('./revision.mjs');
   const obj = entrada.objetivo;
   const actual = estadoActual(db, obj);
@@ -560,11 +603,12 @@ async function proponerRevision(db, entrada, foto, sesion, mas = {}) {
   // la foto (y las otras que mandó el usuario al pedirla), y después las que añadió al contestar las dudas, en orden
   if (foto && m.vision) contenido.push(parteFoto(foto), ...arr(mas.extra).map(parteFoto));
   if (m.vision) contenido.push(...arr(mas.rondas).flat().map(parteFoto));
-  let error, nivel = nivelRazonar(db);
-  for (let intento = 1; intento <= 2; intento++) {
+  let error, nivel = nivelRazonar(db), sinRazonar = false, mActual = m, formatos = 0;
+  for (let paso = 1; paso <= 4; paso++) {
+    const opts = opcionesLlamada(mActual, nivel, {sinRazonar});
     try {
-      const r = await llamar(m, clave, sesion, {system: instruccionesRevision(ctx, conPieza, conTipo, idiomaDe(db)), messages: [{role: 'user', content: contenido}],
-        schema: esquemaRevision(ctx, conPieza, conTipo), name: 'revision', description: 'Ficha corregida'}, nivel);
+      const r = await llamar(mActual, {clave, baseUrl}, sesion, {system: instruccionesRevision(ctx, conPieza, conTipo, idiomaDe(db)), messages: [{role: 'user', content: contenido}],
+        schema: esquemaRevision(ctx, conPieza, conTipo), name: 'revision', description: 'Ficha corregida'}, nivel, {sinRazonar});
       const o = r.salida;
       if (!o.tipo && !o.pieza) throw new SinFormato(JSON.stringify(o), r.uso); // sin formato fijo: ni ficha ni pieza
       // la ficha propuesta pasa por la misma limpieza que un alta (categorías y funciones válidas, longitudes, «no aplica»…)
@@ -585,23 +629,24 @@ async function proponerRevision(db, entrada, foto, sesion, mas = {}) {
       const categorias = Object.fromEntries(ctx.categorias.map((c) => [c.id, c.nombre]));
       const funciones = Object.fromEntries(ctx.funciones.map((f) => [f.id, f.nombre]));
       return {
-        modelo: m.id,
+        modelo: mActual.id,
         propuesta: {
           objetivo: obj, cambios: diferencias(actual, nueva, {categorias, funciones, tipos: Object.fromEntries(ctx.tipos.map((t) => [t.id, t.nombre]))}),
           motivos: arr(o.motivos).map((x) => ({campo: txt(x.campo, 60), motivo: txt(x.motivo, 300)})).filter((x) => x.motivo).slice(0, 20),
-          dudas: limpia.dudas, opciones: limpia.opciones, confianza: limpia.confianza, coste: coste(m, r.uso),
+          dudas: limpia.dudas, opciones: limpia.opciones, confianza: limpia.confianza, coste: coste(mActual, r.uso),
         },
       };
     } catch (e) {
       error = e;
-      if (rechazaPensar(e, m, nivel)) { console.warn(`[ia] ${m.id}: no admite razonar «${nivel}» con formato fijo; se repite en «poco»`); nivel = 'poco'; continue; }
-      if (!reintentable(e)) break;
-      if (e instanceof SinRespuesta) { anotarSinRespuesta(m, e, intento); continue; }
-      console.warn(`[ia] ${m.id}: revisión con formato no válido (intento ${intento}): ${txt(e.cause?.message || e.message, 300)}`);
-      console.warn(`[ia] ${m.id}: texto devuelto: ${txt(e.text, 800) || '(vacío)'}`);
+      if (rechazaPensar(e, opts)) { console.warn(`[ia] ${mActual.id}: no admite razonar «${nivel}»; se repite sin razonamiento`); sinRazonar = true; continue; }
+      if (rechazaEstructurada(e, mActual)) { console.warn(`[ia] ${mActual.id}: no admite salida estructurada; se repite pidiendo JSON en texto`); mActual = {...mActual, estructurada: false}; continue; }
+      if (!reintentable(e) || ++formatos >= 2) break;
+      if (e instanceof SinRespuesta) { anotarSinRespuesta(mActual, e, formatos); continue; }
+      console.warn(`[ia] ${mActual.id}: revisión con formato no válido (intento ${formatos}): ${txt(e.cause?.message || e.message, 300)}`);
+      console.warn(`[ia] ${mActual.id}: texto devuelto: ${txt(e.text, 800) || '(vacío)'}`);
     }
   }
-  throw new Error(explicar(error));
+  throw new Error(explicarError(error, proveedor));
 }
 
 // ---------- foto con varias piezas: el modelo dice qué piezas hay y dónde está cada una ----------
@@ -649,30 +694,32 @@ function normalizarDeteccion(o) {
   return {piezas, dudas: arr(o?.dudas).map((d) => txt(d, 300)).filter(Boolean).slice(0, 5)};
 }
 async function detectar(db, entrada, foto, sesion) {
-  const {m, clave} = await modeloElegido(db, entrada.modelo);
+  const {m, clave, baseUrl, proveedor} = await modeloElegido(db, entrada.modelo, entrada.proveedor);
   if (!m.vision) throw new Error(`${m.nombre} no ve fotos: para separar las piezas de una foto elige un modelo que las entienda.`);
   if (!foto) throw new Error('Falta la foto');
   const contenido = [{type: 'text', text: entrada.texto ? `Lo que sé de estas piezas: ${entrada.texto}` : 'Separa las piezas de la foto.'},
     {type: 'file', mediaType: 'image/jpeg', data: {type: 'data', data: foto}}];
-  let error, nivel = nivelRazonar(db);
-  for (let intento = 1; intento <= 2; intento++) {
+  let error, nivel = nivelRazonar(db), sinRazonar = false, mActual = m, formatos = 0;
+  for (let paso = 1; paso <= 4; paso++) {
+    const opts = opcionesLlamada(mActual, nivel, {sinRazonar});
     try {
-      const r = await llamar(m, clave, sesion, {system: instruccionesDetectar(idiomaDe(db)), messages: [{role: 'user', content: contenido}], schema: esquemaDetectar,
-        name: 'piezas', description: 'Las piezas que hay en la foto y dónde está cada una'}, nivel);
+      const r = await llamar(mActual, {clave, baseUrl}, sesion, {system: instruccionesDetectar(idiomaDe(db)), messages: [{role: 'user', content: contenido}], schema: esquemaDetectar,
+        name: 'piezas', description: 'Las piezas que hay en la foto y dónde está cada una'}, nivel, {sinRazonar});
       const d = normalizarDeteccion(r.salida);
       if (!d.piezas.length) throw new Error('El modelo no ha encontrado piezas en la foto. Prueba con otra foto (más cerca y con luz) o con otro modelo.');
-      return {propuesta: {...d, coste: coste(m, r.uso)}, modelo: m.id};
+      return {propuesta: {...d, coste: coste(mActual, r.uso)}, modelo: mActual.id};
     } catch (e) {
       error = e;
-      if (rechazaPensar(e, m, nivel)) { nivel = 'poco'; continue; }
-      if (!reintentable(e)) break;
-      if (e instanceof SinRespuesta) { anotarSinRespuesta(m, e, intento); continue; }
-      console.warn(`[ia] ${m.id}: detección con formato no válido (intento ${intento}): ${txt(e.cause?.message || e.message, 300)}`);
+      if (rechazaPensar(e, opts)) { sinRazonar = true; continue; }
+      if (rechazaEstructurada(e, mActual)) { mActual = {...mActual, estructurada: false}; continue; }
+      if (!reintentable(e) || ++formatos >= 2) break;
+      if (e instanceof SinRespuesta) { anotarSinRespuesta(mActual, e, formatos); continue; }
+      console.warn(`[ia] ${mActual.id}: detección con formato no válido (intento ${formatos}): ${txt(e.cause?.message || e.message, 300)}`);
       const d = normalizarDeteccion(extraerJson(e.text)); // rescate: casi lo pedido
-      if (d.piezas.length) return {propuesta: {...d, coste: coste(m, e.usage)}, modelo: m.id};
+      if (d.piezas.length) return {propuesta: {...d, coste: coste(mActual, e.usage)}, modelo: mActual.id};
     }
   }
-  throw new Error(explicar(error));
+  throw new Error(explicarError(error, proveedor));
 }
 
 // ejecuta una tarea ya creada (estado 'pendiente'): alta, revisión o detección; deja 'propuesta' o 'error'. No lanza excepciones.
@@ -692,7 +739,7 @@ export async function ejecutarAlta(db, fotosDir, id) {
   } catch (e) {
     console.error(`[ia] tarea ${id}:`, e.message);
     db.prepare("UPDATE ia_tareas SET estado = 'error', error = ?, modelo = ? WHERE id = ? AND estado = 'pendiente'")
-      .run(txt(e.message, 500), entrada.modelo || config(db).modelo, id);
+      .run(txt(e.message, 500), entrada.modelo || config(db, entrada.proveedor).modelo, id);
   }
 }
 

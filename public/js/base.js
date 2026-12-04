@@ -22,7 +22,7 @@ const ICONO_TEMA = {
 };
 
 export const D = {componentes: [], tipos: {}, proyectos: [], categorias: [], funciones: [], dificultades: [], ubicaciones: [], ajustes: {}};
-export const ui = {sel: new Set(), seleccionando: false, selIA: false, visibles: [], cat: '', ubic: '', revisar: false, proFiltro: 'todos', sinComprobar: false, ajTipos: 'todos', ajBuscar: ''};
+export const ui = {sel: new Set(), seleccionando: false, selIA: false, visibles: [], cat: '', ubic: '', revisar: false, proFiltro: 'todos', sinComprobar: false, ajTipos: 'todos', ajBuscar: '', iaProv: null, iaBuscar: '', iaSoloVision: false, iaVerTodos: false};
 export const $ = (s) => document.querySelector(s);
 export const app = $('#app');
 export const q = $('#q');

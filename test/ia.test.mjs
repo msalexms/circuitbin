@@ -1,12 +1,16 @@
 // normalizar(): lo que propone la IA se limpia antes de enseñarlo (sin llamar a ningún modelo)
 import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {z} from 'zod';
 import {abrir} from '../server/db.mjs';
-import {extraerJson, normalizar} from '../server/ia.mjs';
+import {detectarCli, estadoClis, llamarCli} from '../server/cli.mjs';
+import {config, esfuerzoPara, estado, extraerJson, guardarConfig, normalizar, normalizarUrl, probar} from '../server/ia.mjs';
+import {esClaveValida, esModeloValidoId, explicarError, listarModelos, resolverModelo} from '../server/proveedores.mjs';
+import {APICallError} from 'ai';
 
 let dir, db;
 before(() => { dir = mkdtempSync(join(tmpdir(), 'circuitbin-')); db = abrir(dir, fileURLToPath(new URL('../seed', import.meta.url))); });
@@ -61,4 +65,204 @@ test('extraerJson saca el objeto de una respuesta con texto y ```json', () => {
   assert.deepEqual(extraerJson('Claro:\n```json\n{"nombre": "LED"}\n```\nListo.'), {nombre: 'LED'});
   assert.equal(extraerJson('sin json'), null);
   assert.equal(extraerJson('{roto'), null);
+});
+
+test('validación de URLs, claves e identificadores de modelo', () => {
+  assert.equal(normalizarUrl('  http://localhost:11434/v1/  '), 'http://localhost:11434/v1');
+  assert.equal(normalizarUrl('https://api.example.com/v1///'), 'https://api.example.com/v1');
+  assert.throws(() => normalizarUrl(''), /Falta la dirección/);
+  assert.throws(() => normalizarUrl('ftp://localhost/v1'), /http:\/\/ o https:\/\//);
+  assert.throws(() => normalizarUrl('file:///etc/passwd'), /http:\/\/ o https:\/\//);
+
+  assert.equal(esClaveValida('openai', 'sk-proj-1234567890'), true);
+  assert.equal(esClaveValida('openai', 'corta'), false);
+  assert.equal(esClaveValida('openai', 'con espacios 123456'), false);
+  assert.equal(esClaveValida('compatible', 'local'), true);
+  assert.equal(esModeloValidoId('anthropic/claude-sonnet-4.5'), true);
+  assert.equal(esModeloValidoId('qwen2.5vl:7b'), true);
+  assert.equal(esModeloValidoId('con espacio'), false);
+});
+
+test('config() y estado(): aislamiento de variables de entorno y enmascarado de claves', (t) => {
+  const prev = {p: process.env.IA_PROVEEDOR, c: process.env.IA_CLAVE, m: process.env.IA_MODELO, u: process.env.IA_URL};
+  t.after(() => {
+    for (const [k, v] of [['IA_PROVEEDOR', prev.p], ['IA_CLAVE', prev.c], ['IA_MODELO', prev.m], ['IA_URL', prev.u]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    db.prepare('DELETE FROM ia_proveedores').run();
+    db.prepare('UPDATE ia_config SET proveedor = NULL WHERE id = 1').run();
+  });
+
+  process.env.IA_PROVEEDOR = 'opencode';
+  process.env.IA_CLAVE = 'oc-env-secret-key-9999';
+  assert.equal(config(db).proveedor, 'opencode');
+  assert.equal(config(db).clave, 'oc-env-secret-key-9999');
+  assert.equal(config(db, 'openai').clave, '');
+
+  db.prepare('INSERT INTO ia_proveedores (proveedor, clave, modelo, base_url) VALUES (?, ?, ?, NULL)')
+    .run('openai', 'sk-openai-secret-4321', 'gpt-4.1-mini');
+  db.prepare('UPDATE ia_config SET proveedor = ? WHERE id = 1').run('openai');
+
+  const act = config(db);
+  assert.equal(act.proveedor, 'openai');
+  assert.equal(act.clave, 'sk-openai-secret-4321');
+  assert.equal(act.activa, true);
+
+  const st = estado(db);
+  const serializado = JSON.stringify(st);
+  assert.equal(serializado.includes('sk-openai-secret-4321'), false);
+  assert.equal(serializado.includes('oc-env-secret-key-9999'), false);
+  assert.equal(st.clave, '…4321');
+  assert.equal(st.proveedores.openai.clave, '…4321');
+  assert.equal(st.proveedores.opencode.clave, '…9999');
+});
+
+test('esfuerzoPara() y explicarError() según el proveedor', () => {
+  const m = {razona: true, esfuerzos: ['low', 'medium', 'high']};
+  assert.equal(esfuerzoPara(m, 'poco'), 'low');
+  assert.equal(esfuerzoPara(m, 'medio'), 'medium');
+  assert.equal(esfuerzoPara(m, 'mucho'), 'high');
+  assert.equal(esfuerzoPara({razona: false, esfuerzos: ['low']}, 'mucho'), null);
+
+  const err401 = new APICallError({message: 'Unauthorized', url: 'https://x', requestBodyValues: {}, statusCode: 401, responseHeaders: {}, responseBody: '', isRetryable: false, data: {}});
+  assert.match(explicarError(err401, 'openai'), /^OpenAI rechaza la clave/);
+  assert.match(explicarError(err401, 'anthropic'), /^Anthropic rechaza la clave/);
+  assert.match(explicarError(err401, 'google'), /^Google Gemini rechaza la clave/);
+
+  const errRed = new TypeError('fetch failed');
+  errRed.cause = {code: 'ECONNREFUSED'};
+  assert.match(explicarError(errRed, 'compatible'), /No se pudo conectar con el servidor de IA/);
+});
+
+test('catálogos base actualizados con modelos recientes', async () => {
+  const openai = await listarModelos('openai', {clave: '', forzar: true});
+  const google = await listarModelos('google', {clave: '', forzar: true});
+  const anthropic = await listarModelos('anthropic', {clave: '', forzar: true});
+  assert.equal(openai[0].id, 'gpt-6-luna');
+  assert.equal(google[0].id, 'gemini-3.8-flash');
+  assert.equal(anthropic[0].id, 'claude-haiku-5-5');
+});
+
+test('CLIs locales: detección, env sin CLAUDECODE, imágenes, esquemas y errores de sesión', async (t) => {
+  const cliDir = mkdtempSync(join(tmpdir(), 'circuitbin-cli-mock-'));
+  const prev = {
+    IA_CLAUDE_BIN: process.env.IA_CLAUDE_BIN,
+    IA_CODEX_BIN: process.env.IA_CODEX_BIN,
+    IA_GEMINI_BIN: process.env.IA_GEMINI_BIN,
+    CLAUDECODE: process.env.CLAUDECODE,
+  };
+  t.after(() => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    db.prepare('DELETE FROM ia_proveedores').run();
+    db.prepare('UPDATE ia_config SET proveedor = NULL WHERE id = 1').run();
+    rmSync(cliDir, {recursive: true, force: true, maxRetries: 5});
+  });
+
+  const claudeMock = join(cliDir, 'claude-mock.mjs');
+  writeFileSync(claudeMock, `
+    import {readFileSync} from 'node:fs';
+    if (process.argv.includes('--version')) { console.log('2.1.336 (Claude Code)'); process.exit(0); }
+    const linea = readFileSync(0, 'utf8').trim();
+    const evt = JSON.parse(linea);
+    const partes = evt.message?.content || [];
+    const txt = partes.find((p) => p.type === 'text')?.text || '';
+    if (txt.includes('Responde solo: ok')) {
+      console.log(JSON.stringify({type: 'result', is_error: false, result: 'ok', usage: {input_tokens: 5, output_tokens: 2}}));
+      process.exit(0);
+    }
+    const img = partes.find((p) => p.type === 'image');
+    const resp = {
+      nombre: 'Sensor DHT22',
+      datos: {pin: 'DATA'},
+      envLimpio: process.env.CLAUDECODE === undefined,
+      tieneImagen: !!img?.source?.data,
+    };
+    console.log(JSON.stringify({type: 'result', is_error: false, result: JSON.stringify(resp), usage: {input_tokens: 100, output_tokens: 40}}));
+  `);
+
+  const codexMock = join(cliDir, 'codex-mock.mjs');
+  writeFileSync(codexMock, `
+    import {existsSync, readFileSync, writeFileSync} from 'node:fs';
+    if (process.argv.includes('--version')) { console.log('codex-cli 0.99.0'); process.exit(0); }
+    const arg = (k) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : null; };
+    const outPath = arg('--output-last-message');
+    const imgPath = arg('--image');
+    const schemaPath = arg('--output-schema');
+    const prompt = readFileSync(0, 'utf8');
+    if (prompt.includes('Responde solo: ok')) { writeFileSync(outPath, 'ok', 'utf8'); process.exit(0); }
+    const schema = JSON.parse(readFileSync(schemaPath, 'utf8'));
+    const cerrado = schema.additionalProperties === false && schema.properties?.datos?.additionalProperties === false;
+    const tieneImagen = !!imgPath && existsSync(imgPath) && readFileSync(imgPath).length > 0;
+    writeFileSync(outPath, JSON.stringify({nombre: 'BME280', datos: {pin: 'SDA'}, cerrado, tieneImagen}), 'utf8');
+  `);
+
+  const geminiMock = join(cliDir, 'gemini-mock.mjs');
+  writeFileSync(geminiMock, `
+    import {existsSync, readFileSync} from 'node:fs';
+    if (process.argv.includes('--version')) { console.log('0.35.0'); process.exit(0); }
+    const prompt = readFileSync(0, 'utf8');
+    if (prompt.includes('Responde solo: ok')) { console.log(JSON.stringify({response: 'ok'})); process.exit(0); }
+    const tieneImagenCwd = prompt.includes('@foto-1.jpg') && existsSync('foto-1.jpg');
+    console.log(JSON.stringify({
+      response: JSON.stringify({nombre: 'ESP32 DevKit', datos: {pin: '3V3'}, tieneImagenCwd}),
+      stats: {models: {'gemini-2.5-flash': {tokens: {prompt: 80, candidates: 30}}}},
+    }));
+  `);
+
+  const claudeUnauth = join(cliDir, 'claude-unauth.mjs');
+  writeFileSync(claudeUnauth, `
+    if (process.argv.includes('--version')) { console.log('2.1.336 (Claude Code)'); process.exit(0); }
+    console.error('Not logged in · Please run /login');
+    process.exit(1);
+  `);
+
+  process.env.IA_CODEX_BIN = join(cliDir, 'no-existe.mjs');
+  assert.equal((await detectarCli('codex-cli', {forzar: true})).instalado, false);
+
+  process.env.IA_CLAUDE_BIN = claudeMock;
+  process.env.IA_CODEX_BIN = codexMock;
+  process.env.IA_GEMINI_BIN = geminiMock;
+  process.env.CLAUDECODE = '1';
+
+  const clis = await estadoClis({forzar: true});
+  assert.equal(clis['claude-cli'].instalado, true);
+  assert.equal(clis['claude-cli'].version, '2.1.336 (Claude Code)');
+  assert.equal(clis['codex-cli'].instalado, true);
+  assert.equal(clis['gemini-cli'].instalado, true);
+
+  const st1 = await guardarConfig(db, {proveedor: 'claude-cli', modelo: 'haiku'});
+  assert.equal(st1.activa, true);
+  assert.equal(st1.proveedor, 'claude-cli');
+  assert.equal(st1.es_cli, true);
+  assert.equal(st1.clave, null);
+
+  const schema = z.object({nombre: z.string(), datos: z.object({pin: z.string()})});
+  const messages = [{role: 'user', content: [
+    {type: 'text', text: 'Identifica'},
+    {type: 'file', mediaType: 'image/jpeg', data: {type: 'data', data: Buffer.from([0xff, 0xd8, 0xff, 0xe0])}},
+  ]}];
+
+  const rClaude = await llamarCli({id: 'haiku', proveedor: 'claude-cli', razona: true, esfuerzos: ['low', 'medium', 'high']}, {system: 'sys', messages, schema}, 'poco');
+  assert.deepEqual(JSON.parse(rClaude.text), {nombre: 'Sensor DHT22', datos: {pin: 'DATA'}, envLimpio: true, tieneImagen: true});
+  assert.deepEqual(rClaude.uso, {inputTokens: 100, outputTokens: 40});
+
+  const rCodex = await llamarCli({id: 'gpt-5.4', proveedor: 'codex-cli', razona: true, esfuerzos: ['low', 'medium', 'high']}, {system: 'sys', messages, schema}, 'poco');
+  assert.deepEqual(JSON.parse(rCodex.text), {nombre: 'BME280', datos: {pin: 'SDA'}, cerrado: true, tieneImagen: true});
+
+  const rGemini = await llamarCli({id: 'gemini-2.5-flash', proveedor: 'gemini-cli', razona: false, esfuerzos: []}, {system: 'sys', messages, schema}, 'poco');
+  assert.deepEqual(JSON.parse(rGemini.text), {nombre: 'ESP32 DevKit', datos: {pin: '3V3'}, tieneImagenCwd: true});
+  assert.deepEqual(rGemini.uso, {inputTokens: 80, outputTokens: 30});
+
+  process.env.IA_CLAUDE_BIN = claudeUnauth;
+  await assert.rejects(() => probar({proveedor: 'claude-cli', modelo: 'haiku'}), /Falta iniciar sesión en Claude Code\. Ejecuta «claude auth login»/);
+});
+
+test('los CLI solo aceptan ids de modelo sin caracteres que interprete cmd.exe', async () => {
+  assert.equal((await resolverModelo('claude-cli', 'claude-sonnet-5-5'))?.id, 'claude-sonnet-5-5');
+  assert.equal((await resolverModelo('codex-cli', 'gpt-5.4-mini'))?.id, 'gpt-5.4-mini');
+  for (const malo of ['x"&calc&"', 'x%PATH%', 'x|whoami', 'x^y', '-rf'])
+    for (const prov of ['claude-cli', 'codex-cli', 'gemini-cli']) assert.equal(await resolverModelo(prov, malo), null, `${prov}: ${malo}`);
 });

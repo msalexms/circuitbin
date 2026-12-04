@@ -129,8 +129,10 @@ npm start
 | `CIRCUITBIN_DATA` | `AMS_LAB_DATA` | `./data` (`/data` in Docker) | Directory for `lab.db` and `fotos/` |
 | `CIRCUITBIN_COPIAS` | `AMS_LAB_COPIAS` | `<DATA>/copias` | Directory for automatic daily SQLite backups |
 | `CIRCUITBIN_COPIAS_MAX` | `AMS_LAB_COPIAS_MAX` | `14` | Daily backups to retain (`0` disables auto-backups) |
-| `IA_CLAVE` | — | *(optional)* | Pre-configure OpenCode Go API key at startup |
+| `IA_PROVEEDOR` | — | `opencode` | Initial AI provider (`opencode`, `openai`, `anthropic`, `google`, `openrouter`, `compatible`, `codex-cli`, `claude-cli`, `gemini-cli`) |
+| `IA_CLAVE` | — | *(optional)* | Pre-configure API key at startup (not needed for `compatible` or local CLIs) |
 | `IA_MODELO` | — | *(auto)* | Initial AI model identifier |
+| `IA_URL` | — | *(optional)* | Base `/v1` URL for `IA_PROVEEDOR=compatible` (Ollama, LM Studio, etc.) |
 
 *The image is published as `ghcr.io/msalexms/circuitbin` (formerly `ghcr.io/msalexms/ams-lab`, which no longer receives updates). Legacy `AMS_LAB_*` environment variables remain 100% compatible.*
 
@@ -138,7 +140,7 @@ npm start
 
 ## AI Part Identification
 
-AI assistance is **100% optional** — CircuitBin works completely offline without any API key. When configured via **Settings → AI (Model & API key)** with an [OpenCode Go](https://opencode.ai) subscription key:
+AI assistance is **100% optional** — CircuitBin works completely offline without any API key. Configure any supported provider in **Settings → AI (Provider & model)** — **OpenCode Go**, **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, any **local / OpenAI-compatible server** (Ollama, LM Studio, vLLM, or custom `/v1` endpoint), or your **local subscription CLI** (**Codex CLI**, **Claude Code CLI**, or **Gemini CLI** installed and signed in on the same machine). Settings are stored per provider so you can switch between them without losing saved keys:
 
 1. **Photo with AI** — Snap a component from phone or desktop. CircuitBin crops to a square locally and extracts part name, category, voltage specs, interfaces, pinout functions, electrical warnings, and follow-up questions if board silkscreen is ambiguous.
 2. **Batch Detection (`Multiple parts`)** — Place up to 40 loose boards or sensors on a clean background and upload one overview photo. CircuitBin locates bounding boxes, lets you check what to keep, crops each item locally, and identifies them in parallel.
@@ -161,8 +163,8 @@ AI assistance is **100% optional** — CircuitBin works completely offline witho
 | --- | --- |
 | **Runtime & DB** | Node.js 24+ (`node:http`, `node:sqlite`, `node:crypto`, `node:zlib`) — zero Express or ORM dependencies |
 | **Frontend** | Vanilla JS ES modules, no build step (`public/js/*.js`, `public/i18n.js`, `public/style.css`, Service Worker `public/sw.js`) |
-| **AI Integration** | Vercel AI SDK (`ai`, `@ai-sdk/openai-compatible`, `@ai-sdk/openai`, `@ai-sdk/anthropic`, `zod`) behind an explicit user confirmation workflow |
-| **Schema** | Versioned SQLite (`v10`) documented in [docs/modelo-datos.md](docs/modelo-datos.md) |
+| **AI Integration** | Vercel AI SDK (`ai`, `@ai-sdk/openai-compatible`, `@ai-sdk/openai`, `@ai-sdk/anthropic`, `@ai-sdk/google`, `zod`) behind an explicit user confirmation workflow |
+| **Schema** | Versioned SQLite (`v11`) documented in [docs/modelo-datos.md](docs/modelo-datos.md) |
 | **Brand Assets** | Custom Thor Chip-Bin sticker in [docs/logo/circuitbin.svg](docs/logo/circuitbin.svg) & banner in [docs/brand/banner.svg](docs/brand/banner.svg) |
 
 ---

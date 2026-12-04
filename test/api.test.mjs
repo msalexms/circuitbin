@@ -3,7 +3,8 @@
 import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {createServer as createHttpServer} from 'node:http';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -14,10 +15,31 @@ const puertoLibre = () => new Promise((ok) => { const s = createServer().listen(
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'circuitbin-'));
+  const mockClaude = join(dir, 'claude-mock.mjs');
+  writeFileSync(mockClaude, `
+    import {readFileSync} from 'node:fs';
+    if (process.argv.includes('--version')) { console.log('2.1.336 (Claude Code)'); process.exit(0); }
+    const evt = JSON.parse(readFileSync(0, 'utf8').trim());
+    const txt = (evt.message?.content || []).find((p) => p.type === 'text')?.text || '';
+    if (txt.includes('Responde solo: ok')) {
+      console.log(JSON.stringify({type: 'result', is_error: false, result: 'ok'}));
+      process.exit(0);
+    }
+    const resp = {
+      nombre: 'Resistencia 220 Ω',
+      tipo_existente: null,
+      tipo_nuevo: {nombre: 'Resistencia 220 Ω', categoria: 'pasivo', resumen: 'Resistencia axial de 220 Ω.', voltaje: '', interfaz: [], alias: [], pines: [], datos: [], ojo: ''},
+      datos_pieza: [],
+      cantidad: 1,
+      dudas: [],
+      confianza: 'alta',
+    };
+    console.log(JSON.stringify({type: 'result', is_error: false, result: JSON.stringify(resp), usage: {input_tokens: 90, output_tokens: 35}}));
+  `);
   const port = await puertoLibre();
   base = `http://127.0.0.1:${port}`;
   srv = spawn(process.execPath, [fileURLToPath(new URL('../server/index.mjs', import.meta.url))], {
-    env: {...process.env, CIRCUITBIN_DATA: dir, AMS_LAB_DATA: dir, PORT: String(port), IA_BASE: 'http://127.0.0.1:9', IA_CLAVE: '', IA_MODELO: ''},
+    env: {...process.env, CIRCUITBIN_DATA: dir, AMS_LAB_DATA: dir, PORT: String(port), IA_BASE: 'http://127.0.0.1:9', IA_CLAVE: '', IA_MODELO: '', IA_CLAUDE_BIN: mockClaude},
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let salida = '';
@@ -115,4 +137,114 @@ test('la IA sin clave avisa en vez de llamar a nadie', async () => {
   assert.equal(r.status, 503, JSON.stringify(r.body)); // servicio no disponible: falta la clave
   assert.match(r.body.error, /clave/);
   assert.equal((await ok('GET', '/api/ia/config')).activa, false);
+});
+
+test('proveedor compatible (Ollama/local): detectar modelos, guardar sin/con clave, ocultar clave y quitar', async (t) => {
+  let ultimaAuth = null;
+  const mock = createHttpServer((req, res) => {
+    ultimaAuth = req.headers.authorization || null;
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify({data: [{id: 'mock-vision', name: 'Mock Vision'}, {id: 'otro-modelo'}]}));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      let cuerpo = '';
+      req.on('data', (c) => (cuerpo += c)).on('end', () => {
+        const b = JSON.parse(cuerpo || '{}');
+        const texto = JSON.stringify(b.messages || []);
+        const contenido = /Responde solo: ok/.test(texto)
+          ? 'ok'
+          : JSON.stringify({nombre: 'LED rojo 5 mm', tipo_existente: 'led', tipo_nuevo: null, datos_pieza: [], cantidad: 1, dudas: [], confianza: 'alta'});
+        res.writeHead(200, {'content-type': 'application/json'});
+        res.end(JSON.stringify({
+          id: 'cmpl-mock', object: 'chat.completion', created: 1, model: b.model,
+          choices: [{index: 0, message: {role: 'assistant', content: contenido}, finish_reason: 'stop'}],
+          usage: {prompt_tokens: 10, completion_tokens: 5, total_tokens: 15},
+        }));
+      });
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((resolve) => mock.listen(0, '127.0.0.1', resolve));
+  t.after(() => mock.close());
+  const mockUrl = `http://127.0.0.1:${mock.address().port}/v1`;
+
+  // URL no válida → 400
+  assert.equal((await pedir('PUT', '/api/ia/config', {proveedor: 'compatible', base_url: 'ftp://mal/v1', modelo: 'x'})).status, 400);
+  assert.equal((await pedir('POST', '/api/ia/modelos', {proveedor: 'compatible', base_url: 'file:///etc/passwd'})).status, 400);
+
+  // Detectar modelos sin guardar nada todavía
+  const detectados = await ok('POST', '/api/ia/modelos', {proveedor: 'compatible', base_url: mockUrl});
+  assert.equal(detectados.some((m) => m.id === 'mock-vision'), true);
+
+  // Guardar compatible sin clave
+  const c1 = await ok('PUT', '/api/ia/config', {proveedor: 'compatible', base_url: mockUrl, modelo: 'mock-vision'});
+  assert.equal(c1.activa, true);
+  assert.equal(c1.proveedor, 'compatible');
+  assert.equal(c1.modelo, 'mock-vision');
+  assert.equal(c1.clave, null);
+  assert.equal(ultimaAuth, null);
+
+  // Alta real contra el servidor compatible simulado
+  const tarea = await pedir('POST', '/api/ia/alta', {texto: 'un LED rojo'});
+  assert.equal(tarea.status, 202);
+  let estadoTarea = tarea.body;
+  for (let i = 0; i < 40 && estadoTarea.estado === 'pendiente'; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    estadoTarea = await ok('GET', `/api/ia/tareas/${tarea.body.id}`);
+  }
+  assert.equal(estadoTarea.estado, 'propuesta', estadoTarea.error);
+  assert.equal(estadoTarea.propuesta.nombre, 'LED rojo 5 mm');
+  assert.equal(estadoTarea.propuesta.coste, null);
+  await ok('POST', `/api/ia/tareas/${tarea.body.id}/descartar`);
+
+  // Guardar compatible CON clave y comprobar que nunca se filtra en config, datos ni export
+  const secreto = 'sk-secret-test-9876543210';
+  const c2 = await ok('PUT', '/api/ia/config', {proveedor: 'compatible', base_url: mockUrl, modelo: 'mock-vision', clave: secreto});
+  assert.equal(c2.clave, '…3210');
+  assert.equal(ultimaAuth, `Bearer ${secreto}`);
+  for (const ruta of ['/api/ia/config', '/api/datos', '/api/exportar']) {
+    const res = await pedir('GET', ruta);
+    assert.equal(res.status, 200);
+    const raw = typeof res.body === 'string' ? res.body : JSON.stringify(res.body);
+    assert.equal(raw.includes(secreto), false, `${ruta} no debe exponer la clave`);
+  }
+
+  // Quitar configuración
+  const c3 = await ok('PUT', '/api/ia/config', {proveedor: 'compatible', quitarConfig: true});
+  assert.equal(c3.activa, false);
+  assert.equal(c3.proveedores.compatible.configurada, false);
+});
+
+test('CLI local de suscripción (claude-cli): detección, modelos nuevos, alta y desactivar', async () => {
+  const cfg = await ok('GET', '/api/ia/config');
+  assert.equal(cfg.clis['claude-cli'].instalado, true);
+
+  const mOpenai = await ok('GET', '/api/ia/modelos?proveedor=openai');
+  const mGoogle = await ok('GET', '/api/ia/modelos?proveedor=google');
+  assert.equal(mOpenai[0].id, 'gpt-6-luna');
+  assert.equal(mGoogle[0].id, 'gemini-3.8-flash');
+
+  const activado = await ok('PUT', '/api/ia/config', {proveedor: 'claude-cli', modelo: 'haiku'});
+  assert.equal(activado.activa, true);
+  assert.equal(activado.proveedor, 'claude-cli');
+  assert.equal(activado.es_cli, true);
+  assert.equal(activado.clave, null);
+
+  const tarea = await pedir('POST', '/api/ia/alta', {texto: 'resistencia 220 ohm'});
+  assert.equal(tarea.status, 202);
+  let st = tarea.body;
+  for (let i = 0; i < 60 && st.estado === 'pendiente'; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    st = await ok('GET', `/api/ia/tareas/${tarea.body.id}`);
+  }
+  assert.equal(st.estado, 'propuesta', st.error);
+  assert.equal(st.propuesta.nombre, 'Resistencia 220 Ω');
+  assert.equal(st.propuesta.coste, null);
+  await ok('POST', `/api/ia/tareas/${tarea.body.id}/descartar`);
+
+  const off = await ok('PUT', '/api/ia/config', {proveedor: 'claude-cli', quitarConfig: true});
+  assert.equal(off.activa, false);
 });

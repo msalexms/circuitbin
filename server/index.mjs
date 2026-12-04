@@ -2,7 +2,7 @@
 //   npm start            → http://localhost:4321 (y http://<IP-del-PC>:4321 desde el móvil, misma Wi-Fi)
 //   AMS_LAB_DATA=/ruta   → carpeta de la base de datos y las fotos (por defecto ./data)
 //   AMS_LAB_COPIAS=/ruta → carpeta de las copias diarias (por defecto <datos>/copias) · ver server/copias.mjs
-//   «Añadir con IA» (OpenCode Go): clave y modelo desde la web (o IA_CLAVE / IA_MODELO) · ver server/ia.mjs
+//   «Añadir con IA» (varios proveedores): configuración desde la web (o IA_PROVEEDOR / IA_CLAVE / IA_MODELO / IA_URL) · ver server/ia.mjs
 import * as registro from './registro.mjs'; // lo primero: guarda los mensajes desde el arranque
 import {createServer} from 'node:http';
 import {readFile, writeFile, unlink, rename, copyFile} from 'node:fs/promises';
@@ -20,7 +20,7 @@ import * as pro from './proyectos.mjs';
 import * as uniformar from './uniformar.mjs';
 import {separarPines} from './formato.mjs';
 import {aplicarCambios} from './revision.mjs';
-import {estado, ejecutarAlta, normalizar, cerrarInterrumpidas, modelos, guardarConfig, modeloValido, infoModelo, MAX_DETECTADAS, MODELO_RECOMENDADO} from './ia.mjs';
+import {estado, estadoClis, config, ejecutarAlta, normalizar, cerrarInterrumpidas, modelos, guardarConfig, modeloValido, infoModelo, normalizarUrl, MAX_DETECTADAS, PROVEEDORES, nombreProveedor, esProveedor} from './ia.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUB = join(ROOT, 'public');
@@ -48,7 +48,7 @@ respaldo.limpiarEtapas(DATA); // restauraciones preparadas y no confirmadas
 cat.limpiarPapelera(FOTOS);
 cerrarInterrumpidas(db);
 aud.podar(db);
-{ const e = estado(db); console.log(e.activa ? `[ia] activa: ${e.modelo} (clave de ${e.origen_clave})` : '[ia] sin clave: se configura desde la web'); }
+{ const e = estado(db); console.log(e.activa ? `[ia] activa: ${nombreProveedor(e.proveedor)} · ${e.modelo}${e.origen_clave ? ` (clave de ${e.origen_clave})` : e.es_cli ? ' (CLI local)' : ''}` : '[ia] sin configurar: se configura desde la web'); }
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
@@ -266,7 +266,7 @@ async function guardarFotosTarea(id, fotos, prefijo) {
 }
 const leerJsonFotos = (req) => leerJson(req, MAX_CUERPO_FOTOS);
 
-const exigirIA = () => { if (!estado(db).activa) throw new HttpError(503, 'Falta la clave de OpenCode Go: ponla en Ajustes → IA'); };
+const exigirIA = () => { if (!estado(db).activa) throw new HttpError(503, 'Falta configurar la IA: pon un proveedor y su clave en Ajustes → IA'); };
 
 // estados de una tarea de la IA, para los mensajes
 const ESTADO = {pendiente: 'en marcha', propuesta: 'esperando', aplicada: 'aplicada', descartada: 'descartada', error: 'con error'};
@@ -287,7 +287,7 @@ const tarea = (id) => {
     propuesta: t.propuesta ? JSON.parse(t.propuesta) : null, error: t.error, modelo: t.modelo,
     componente_id: t.componente_id, creada: t.creada, rondas: (entrada.rondas || []).length,
     actualizada: t.actualizada, ahora: db.prepare("SELECT datetime('now') AS t").get().t, // para el contador de segundos
-    modelo_pedido: entrada.modelo || null, objetivo: entrada.objetivo || null, objetivo_nombre: nombreObjetivo(entrada.objetivo), lote: entrada.lote || null};
+    modelo_pedido: entrada.modelo || null, proveedor: entrada.proveedor || null, objetivo: entrada.objetivo || null, objetivo_nombre: nombreObjetivo(entrada.objetivo), lote: entrada.lote || null};
 };
 
 // el usuario contesta las dudas (y/o añade información) sobre la propuesta que tiene en pantalla, quizá ya corregida:
@@ -308,7 +308,7 @@ async function responderAlta(id, b) {
   const respuestas = contestadas.map((x) => ({duda: x.duda, respuesta: x.respuesta, ...(x.fotos.length ? {fotos: x.fotos.map(() => ++numero)} : {})}));
   if (!respuestas.length && !extra && !nuevas.length) throw new HttpError(400, 'Contesta alguna duda, escribe algo más o añade una foto');
   if (nuevas.length) {
-    const m = await infoModelo(db, t.modelo_pedido);
+    const m = await infoModelo(db, t.modelo_pedido, t.proveedor);
     if (m && !m.vision) throw new HttpError(400, `${m.nombre} no ve fotos: contesta con texto`);
     if (t.fotos.length + nuevas.length > MAX_FOTOS_TAREA) throw new HttpError(400, `Como mucho ${MAX_FOTOS_TAREA} fotos por consulta (ya lleva ${t.fotos.length})`);
   }
@@ -352,9 +352,9 @@ async function nuevaRevision(b) {
     if (!db.prepare('SELECT 1 FROM tipos WHERE id = ?').get(String(b.id))) throw new HttpError(404, 'Ese tipo no existe');
     objetivo.tipo_id = String(b.id);
   } else throw new HttpError(400, 'Di qué hay que corregir (una pieza o un tipo)');
-  const entrada = {texto: texto(b.texto, 1000), objetivo, ...(b.lote ? {lote: String(b.lote)} : {})};
+  const entrada = {texto: texto(b.texto, 1000), objetivo, proveedor: config(db).proveedor, ...(b.lote ? {lote: String(b.lote)} : {})};
   if (b.modelo) {
-    if (!(await modeloValido(String(b.modelo)))) throw new HttpError(400, 'Ese modelo no está en el catálogo');
+    if (!(await modeloValido(db, String(b.modelo), entrada.proveedor))) throw new HttpError(400, 'Ese modelo no está en el catálogo');
     entrada.modelo = String(b.modelo);
   }
   const foto = b.foto ? Buffer.from(String(b.foto), 'base64') : null;
@@ -509,14 +509,15 @@ async function nuevaTareaFoto(clase, b) {
   if (foto && foto.length < 100) throw new HttpError(400, 'Foto vacía');
   if (foto && foto.length > MAX_FOTO) throw new HttpError(413, 'La foto es demasiado grande');
   // modelo solo para esta vez (opcional): tiene que estar en el catálogo
-  const entrada = {texto: textoUsuario, ...(b.lote ? {lote: String(b.lote)} : {})};
+  const proveedor = b.proveedor && esProveedor(b.proveedor) ? String(b.proveedor) : config(db).proveedor;
+  const entrada = {texto: textoUsuario, proveedor, ...(b.lote ? {lote: String(b.lote)} : {})};
   if (b.modelo) {
     const pedido = String(b.modelo);
-    if (!(await modeloValido(pedido))) throw new HttpError(400, 'Ese modelo no está en el catálogo');
+    if (!(await modeloValido(db, pedido, proveedor))) throw new HttpError(400, 'Ese modelo no está en el catálogo');
     entrada.modelo = pedido;
   }
   // lo que sabe hacer el modelo: uno que no ve fotos necesita texto, y no puede separar las piezas de una foto
-  const m = await infoModelo(db, entrada.modelo);
+  const m = await infoModelo(db, entrada.modelo, proveedor);
   if (m && !m.vision && clase === 'detectar') throw new HttpError(400, `${m.nombre} no ve fotos: elige otro modelo para la foto con varias piezas`);
   if (m && !m.vision && !textoUsuario) throw new HttpError(400, `${m.nombre} no ve fotos: escribe qué es la pieza o elige otro modelo`);
   const extras = clase === 'alta' && foto ? fotosDe(b.fotos, MAX_FOTOS_INICIO - 1) : []; // otras caras de la pieza (solo para el modelo)
@@ -552,7 +553,7 @@ async function crearPiezasDetectadas(id, req) {
     const pista = [`Esta pieza sale de una foto con varias. Allí se vio como «${texto(p.nombre, 200) || 'pieza sin identificar'}»`,
       texto(p.descripcion, 300) ? ` (${texto(p.descripcion, 300)})` : '', '.', cant >= 1 ? ` Unidades que se veían: ${cant}.` : '',
       t.texto ? ` Lo que dije de la foto entera: ${t.texto}` : ''].join('');
-    ids.push(await nuevaTareaFoto('alta', {texto: pista, foto: p.foto, modelo: t.modelo_pedido || undefined, lote}));
+    ids.push(await nuevaTareaFoto('alta', {texto: pista, foto: p.foto, modelo: t.modelo_pedido || undefined, proveedor: t.proveedor || undefined, lote}));
   }
   db.prepare("UPDATE ia_tareas SET estado = 'aplicada', propuesta = json_set(propuesta, '$.lote', ?) WHERE id = ?").run(lote, t.id);
   await borrarFoto(t.foto); // la foto grande ya no hace falta: cada pieza lleva su recorte
@@ -627,6 +628,23 @@ async function aplicarAlta(id, b) {
 
 // ---------- rutas de la API ----------
 const apuntarPro = (p, accion, resumen, extra = {}) => apuntar({accion, objeto: 'proyecto', id: p.id, nombre: p.nombre, resumen, ...extra});
+async function listaModelosAPI(provElegido, opts = {}) {
+  const prov = provElegido ? String(provElegido) : config(db).proveedor;
+  if (!esProveedor(prov)) throw new HttpError(400, 'Ese proveedor de IA no existe.');
+  if (opts.baseUrl != null && String(opts.baseUrl).trim()) {
+    try { normalizarUrl(opts.baseUrl); } catch (e) { throw new HttpError(400, e.message); }
+  }
+  let lista;
+  try { lista = await modelos(db, {proveedor: prov, ...opts}); }
+  catch (e) { throw new HttpError(502, e.message); }
+  // coste real medio por pieza con cada modelo (de tus consultas anteriores), para elegir con datos y no a ojo
+  const medias = Object.fromEntries(db.prepare(`SELECT modelo, COUNT(*) AS n, AVG(json_extract(propuesta, '$.coste.dolares')) AS media
+    FROM ia_tareas WHERE propuesta IS NOT NULL AND json_extract(propuesta, '$.coste.dolares') IS NOT NULL GROUP BY modelo`).all()
+    .map((r) => [r.modelo, {consultas: r.n, dolares: r.media}]));
+  const def = PROVEEDORES[prov]?.modeloDef;
+  const recId = def && lista.some((x) => x.id === def) ? def : (!def && lista.length ? lista[0].id : null);
+  return lista.map((x) => ({...x, recomendado: x.id === recId, coste_medio: medias[x.id] || null}));
+}
 // ---------- rutas de la API ----------
 // [método ('*': lo mira la propia ruta), ruta exacta o expresión regular, qué hace (req, res, r = lo que casó, m = método)].
 // Se prueban en orden; si una no contesta (un método que no atiende), se sigue buscando y, si ninguna, 404.
@@ -726,27 +744,50 @@ const RUTAS = [
   }],
   // ---- IA ----
   // configuración desde la web: se ve el estado (la clave solo por sus 4 últimos caracteres), se cambia con PUT
-  ['GET', '/api/ia/config', (req, res) => send(res, 200, estado(db))],
+  ['GET', '/api/ia/config', async (req, res) => {
+    const qs = new URL(req.url, 'http://x').searchParams;
+    return send(res, 200, {...estado(db), clis: await estadoClis({forzar: qs.get('forzar') === '1'})});
+  }],
   ['PUT', '/api/ia/config', async (req, res) => {
     const b = await leerJson(req);
     const antes = estado(db);
+    const prov = b.proveedor && esProveedor(b.proveedor) ? String(b.proveedor) : antes.proveedor;
+    const prevProv = antes.proveedores?.[prov] || {};
     let e2;
-    try { e2 = await guardarConfig(db, {clave: b.clave, modelo: b.modelo, quitarClave: b.quitarClave === true}); }
-    catch (e) { throw new HttpError(400, e.message); }
-    if (b.quitarClave === true) apuntar({accion: 'ia.config', objeto: 'ia', resumen: 'Clave de la IA quitada'});
-    else if (b.clave) apuntar({accion: 'ia.config', objeto: 'ia', resumen: 'Clave de la IA cambiada'});
-    if (e2.modelo !== antes.modelo) apuntar({accion: 'ia.config', objeto: 'ia', resumen: `Modelo de siempre: ${antes.modelo || '—'} → ${e2.modelo || '—'}`});
-    return send(res, 200, e2);
+    try {
+      e2 = await guardarConfig(db, {
+        proveedor: b.proveedor, clave: b.clave, modelo: b.modelo, base_url: b.base_url,
+        quitarClave: b.quitarClave === true, quitarConfig: b.quitarConfig === true,
+      });
+    } catch (e) { throw new HttpError(400, e.message); }
+    const nuevoProv = e2.proveedores?.[prov] || {};
+    const nomProv = nombreProveedor(prov);
+    if (e2.proveedor !== antes.proveedor)
+      apuntar({accion: 'ia.config', objeto: 'ia', resumen: `Proveedor de IA: ${nombreProveedor(antes.proveedor)} → ${nombreProveedor(e2.proveedor)}`});
+    if (b.quitarConfig === true) apuntar({accion: 'ia.config', objeto: 'ia', resumen: `Configuración de la IA quitada (${nomProv})`});
+    else if (b.quitarClave === true) apuntar({accion: 'ia.config', objeto: 'ia', resumen: `Clave de la IA quitada (${nomProv})`});
+    else if (b.clave) apuntar({accion: 'ia.config', objeto: 'ia', resumen: `Clave de la IA cambiada (${nomProv})`});
+    else if (nuevoProv.es_cli && !prevProv.activa) apuntar({accion: 'ia.config', objeto: 'ia', resumen: `CLI local activado (${nomProv})`});
+    if (b.base_url !== undefined && nuevoProv.base_url !== prevProv.base_url)
+      apuntar({accion: 'ia.config', objeto: 'ia', resumen: `Dirección de la IA cambiada (${nomProv})`});
+    if (e2.modelo !== antes.modelo && e2.proveedor === prov)
+      apuntar({accion: 'ia.config', objeto: 'ia', resumen: `Modelo de siempre: ${antes.modelo || '—'} → ${e2.modelo || '—'}`});
+    else if (nuevoProv.modelo !== prevProv.modelo && e2.proveedor !== prov)
+      apuntar({accion: 'ia.config', objeto: 'ia', resumen: `Modelo de ${nomProv}: ${prevProv.modelo || '—'} → ${nuevoProv.modelo || '—'}`});
+    return send(res, 200, {...e2, clis: await estadoClis()});
   }],
-  // modelos de chat de OpenCode Go (del catálogo público de Go), cada uno con lo que sabe hacer: «vision» y «estructurada»
+  // modelos disponibles para un proveedor (con coste medio real de tus consultas)
   ['GET', '/api/ia/modelos', async (req, res) => {
-    let lista;
-    try { lista = await modelos(); } catch (e) { throw new HttpError(502, e.message); }
-    // coste real medio por pieza con cada modelo (de tus consultas anteriores), para elegir con datos y no a ojo
-    const medias = Object.fromEntries(db.prepare(`SELECT modelo, COUNT(*) AS n, AVG(json_extract(propuesta, '$.coste.dolares')) AS media
-      FROM ia_tareas WHERE propuesta IS NOT NULL AND json_extract(propuesta, '$.coste.dolares') IS NOT NULL GROUP BY modelo`).all()
-      .map((r) => [r.modelo, {consultas: r.n, dolares: r.media}]));
-    return send(res, 200, lista.map((x) => ({...x, recomendado: x.id === MODELO_RECOMENDADO, coste_medio: medias[x.id] || null})));
+    const qs = new URL(req.url, 'http://x').searchParams;
+    return send(res, 200, await listaModelosAPI(qs.get('proveedor') || null, {forzar: qs.get('forzar') === '1'}));
+  }],
+  ['POST', '/api/ia/modelos', async (req, res) => {
+    const b = await leerJson(req);
+    return send(res, 200, await listaModelosAPI(b.proveedor || null, {
+      clave: b.clave !== undefined ? b.clave : null,
+      baseUrl: b.base_url !== undefined ? b.base_url : null,
+      forzar: b.forzar !== false,
+    }));
   }],
   ['POST', '/api/ia/alta', async (req, res) => send(res, 202, await crearAlta(req))],
   ['POST', '/api/ia/detectar', async (req, res) => send(res, 202, await crearDeteccion(req))],

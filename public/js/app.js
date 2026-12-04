@@ -14,7 +14,7 @@ import './revision.js';
 import {$, D, api, aplicarTema, app, base64, cambiarTema, cargar, comp, confirmar, esc, g, guardarLocal, norm, q, t, toast, ui, vacio} from './base.js';
 import {CUENTA_PEND, GRUPOS_HIST, HIST, REG, avisoPendientes, cargarHistDe, cargarPendientes, descartarPendiente, histCargar, regCargar, vPendientes} from './actividad.js';
 import {LOTE, aplicarLote, contarLote, descartarLote, iaLote, vLoteIA} from './lotes.js';
-import {MODELOS_IA, RAZONAR, aplicarIA, avisoModeloAlta, cambiarModeloIA, contarDeteccion, crearDeteccion, enviarIA, enviarVarias, guardarAjustesIA, guardarLoteAltas, iaAbiertas, iaAjustes, iaTarea, llenarModelosAlta, modeloIA, modelosIA, responderIA, vIA, verVistaIA} from './ia.js';
+import {MODELOS_IA, RAZONAR, activarProveedorIA, aplicarIA, avisoModeloAlta, cambiarModeloIA, contarDeteccion, crearDeteccion, detectarModelosIA, enviarIA, enviarVarias, guardarAjustesIA, guardarLoteAltas, guardarModeloManualIA, iaAbiertas, iaAjustes, iaTarea, llenarModelosAlta, modeloIA, modelosIA, nombreProveedor, olvidarModelosIA, recargarClisIA, recargarModelosIA, renderListaModelosIA, responderIA, vIA, verVistaIA} from './ia.js';
 import {REVISION, aplicarRevisionIA, contarCambios, enviarRevision, verVistaRevision} from './revision.js';
 import {abrirCombo, cerrarCombo, CLICS_EDITOR, clicEditor, editarTipoCargar, elegirTipo, guardarFicha, guardarForm, separarEnEditor, vBuscar, vComponente, vEditarTipo, vForm, vGlosario, vTipo} from './fichas.js';
 import {accionSel, colorPin, filaComp, guardarLote, ponerATodas, refrescarBarraSel, salirSeleccion, vInventario, vLote} from './piezas.js';
@@ -44,7 +44,7 @@ export function route() {
   document.title = `CircuitBin · ${t(tab)}`;
   if (v === 'g' && sub === 'editar') editarTipoCargar();
   if (v === 'p') cargarProyecto();
-  if (v === 'ia') { if (arg === 'ajustes') iaAjustes(); else if (arg === 'lote') iaLote(sub); else if (arg === 'varias') llenarModelosAlta(); else if (arg) iaTarea(arg); else { iaAbiertas(); llenarModelosAlta(); } }
+  if (v === 'ia') { if (arg === 'ajustes') { ui.iaProv = null; ui.iaBuscar = ''; ui.iaVerTodos = false; iaAjustes(); } else if (arg === 'lote') iaLote(sub); else if (arg === 'varias') llenarModelosAlta(); else if (arg) iaTarea(arg); else { iaAbiertas(); llenarModelosAlta(); } }
   if (v === '') avisoPendientes();
   if (v === 'pendientes') cargarPendientes();
   if (v === 'ajustes' && arg === 'historial') { const g = new URLSearchParams(qs).get('g'); if (g != null && g in GRUPOS_HIST) HIST.grupo = g; }
@@ -52,7 +52,7 @@ export function route() {
   if (v === 'ajustes') {
     const tp = new URLSearchParams(qs).get('t');
     if (arg === 'tipos' && tp) { ui.ajBuscar = D.tipos[tp]?.nombre || tp; ui.ajTipos = D.tipos[tp]?.archivado ? 'archivados' : 'todos'; }
-    if (arg === 'ia') iaAjustes(); else if (arg) ajCargar();
+    if (arg === 'ia') { ui.iaProv = null; ui.iaBuscar = ''; ui.iaVerTodos = false; iaAjustes(); } else if (arg) ajCargar();
     else {
       if (!MODELOS_IA && D.ia?.activa) modelosIA().then(() => { if (location.hash === '#/ajustes') route(); }).catch(() => {});
       if (!CUENTA_PEND) avisoPendientes().then(() => { if (location.hash === '#/ajustes' && CUENTA_PEND?.grupos) route(); }).catch(() => {});
@@ -140,6 +140,13 @@ const CLICS = [
     await api('PUT', 'api/ajustes/vista_inventario', {valor: el.dataset.vistaInv});
     D.ajustes.vista_inventario = el.dataset.vistaInv;
   }, REDIBUJAR],
+  ['[data-ia-prov]', (el) => { ui.iaProv = el.dataset.iaProv; ui.iaBuscar = ''; ui.iaVerTodos = false; iaAjustes(el.dataset.iaProv); }, LOCAL],
+  ['#ia-activar-prov', avisando(activarProveedorIA, reactivar), LOCAL],
+  ['[data-ia-url-preset]', (el) => { const inp = $('#form-ia-config [name=base_url]'); if (inp) { inp.value = el.dataset.iaUrlPreset; inp.focus(); } }, LOCAL],
+  ['#ia-detectar-modelos', avisando(detectarModelosIA, reactivar), LOCAL],
+  ['#ia-modelos-recargar', avisando(recargarModelosIA, reactivar), LOCAL],
+  ['#ia-cli-recargar', avisando(recargarClisIA, reactivar), LOCAL],
+  ['#ia-modelos-todos', () => { ui.iaVerTodos = true; renderListaModelosIA(); }, LOCAL],
   ['#ia-cambiar-clave', (el) => { $('#form-ia-config').hidden = false; el.closest('.acciones').hidden = true; $('#form-ia-config [name=clave]').focus(); }],
   ['[data-glo]', (el) => { ui.sinComprobar = el.dataset.glo === 'sin'; }, REDIBUJAR],
   [CLICS_AJUSTES, clicAjustes],
@@ -151,10 +158,20 @@ const CLICS = [
   ['#ia-guardar-previa', () => { verVistaIA('editar'); $('#form-ia-ok').requestSubmit(); }],
   ['#ia-responder', avisando(responderIA, reactivar)], // sin redibujar: no se pierde lo editado
   ['#ia-quitar', async () => {
-    if (!(await confirmar(t('¿Quitar la clave de OpenCode Go?\nLa IA dejará de funcionar hasta que pongas otra.'), {si: t('Quitar la clave'), peligro: true}))) return;
-    D.ia = await api('PUT', 'api/ia/config', {quitarClave: true});
+    const prov = ui.iaProv || D.ia?.proveedor || 'opencode';
+    if (!(await confirmar(t('¿Quitar la clave de {p}?\nLa IA dejará de usar este proveedor hasta que pongas otra.', {p: t(nombreProveedor(prov))}), {si: t('Quitar la clave'), peligro: true}))) return;
+    D.ia = await api('PUT', 'api/ia/config', {proveedor: prov, quitarClave: true});
+    olvidarModelosIA();
     toast(t('Clave quitada'));
-    location.hash = '#/ia';
+    await iaAjustes(prov);
+  }],
+  ['#ia-quitar-config', async () => {
+    const prov = ui.iaProv || D.ia?.proveedor || 'compatible';
+    if (!(await confirmar(t('¿Quitar la configuración de {p}?', {p: t(nombreProveedor(prov))}), {si: t('Quitar configuración'), peligro: true}))) return;
+    D.ia = await api('PUT', 'api/ia/config', {proveedor: prov, quitarConfig: true});
+    olvidarModelosIA();
+    toast(t('Configuración quitada'));
+    await iaAjustes(prov);
   }],
   ['#ia-descartar', async (el) => {
     if (!(await confirmar(t('¿Descartar esta propuesta?\nNo se guarda nada.'), {si: t('Descartar'), peligro: true}))) return;
@@ -231,12 +248,13 @@ app.addEventListener('change', async (e) => {
   if (el.id === 'pro-archivo' && el.files[0]) { const f = el.files[0]; el.value = ''; try { await subirArchivoPro(f); } catch (err) { toast(err.message, true); } }
   if (el.name === 'ia-modelo') cambiarModeloIA(el);
   if (el.id === 'ia-modelo-alta') avisoModeloAlta();
+  if (el.id === 'ia-modelo-vision') { ui.iaSoloVision = el.checked; ui.iaVerTodos = false; renderListaModelosIA(); }
   if (el.classList.contains('det-ok')) contarDeteccion();
   if (el.classList.contains('formato-cambio')) contarFormato();
   if (el.name === 'ia-razonar') {
     const antes = D.ajustes.ia_razonar;
     try { await api('PUT', 'api/ajustes/ia_razonar', {valor: el.value}); D.ajustes.ia_razonar = el.value; toast(t('La IA razonará: {nivel}', {nivel: t(RAZONAR[el.value].nombre).toLowerCase()})); }
-    catch (err) { D.ajustes.ia_razonar = antes; toast(err.message, true); iaAjustes(); }
+    catch (err) { D.ajustes.ia_razonar = antes; toast(err.message, true); iaAjustes(ui.iaProv); }
   }
   if (el.dataset.catNombre || el.dataset.sitioNombre) cambioAjustes(el);
   if (el.classList.contains('ia-cambio')) contarCambios();
@@ -261,11 +279,12 @@ app.addEventListener('submit', async (e) => {
   b.disabled = true;
   b.dataset.texto ||= b.textContent;
   if (e.target.id === 'form-ia' || e.target.id === 'form-ia-varias') b.textContent = t('Enviando…');
-  if (e.target.id === 'form-ia-config') b.textContent = t('Comprobando…');
+  if (e.target.id === 'form-ia-config' || e.target.id === 'form-ia-modelo-manual') b.textContent = t('Comprobando…');
   try {
     if (e.target.id === 'form-ia') await enviarIA(e.target);
     else if (e.target.id === 'form-ia-varias') await enviarVarias(e.target);
     else if (e.target.id === 'form-ia-config') await guardarAjustesIA(e.target);
+    else if (e.target.id === 'form-ia-modelo-manual') await guardarModeloManualIA(e.target);
     else if (e.target.id === 'form-revisar') await enviarRevision(e.target);
     else if (e.target.id === 'aj-cat-nueva') {
       const nombre = new FormData(e.target).get('nombre');
@@ -304,7 +323,7 @@ document.addEventListener('keydown', (e) => {
 });
 async function fotoDirectaIA(file) {
   cerrarMenuFab();
-  if (!D.ia?.activa) { toast(t('Primero pon la clave de OpenCode Go')); location.hash = '#/ia/ajustes'; return; }
+  if (!D.ia?.activa) { toast(t('Primero configura un proveedor de IA')); location.hash = '#/ia/ajustes'; return; }
   await modelosIA().catch(() => {});
   const m = modeloIA();
   if (m && !m.vision) { toast(t('{nombre} no ve fotos: elige otro modelo o describe la pieza con texto', {nombre: m.nombre}), true); location.hash = '#/ia'; return; }
@@ -332,8 +351,14 @@ for (const id of ['fab-camara', 'fab-galeria']) $(`#${id}`).addEventListener('ch
   if (f) try { await fotoDirectaIA(f); } catch (err) { toast(err.message, true); }
 });
 
-// Ajustes → Tipos: filtra la lista al escribir
+// Ajustes → Tipos e IA: filtra la lista al escribir
 app.addEventListener('input', (e) => {
+  if (e.target.id === 'ia-modelo-buscar') {
+    ui.iaBuscar = e.target.value;
+    ui.iaVerTodos = false;
+    renderListaModelosIA();
+    return;
+  }
   if (e.target.id !== 'aj-buscar') return;
   ui.ajBuscar = e.target.value;
   const qn = norm(ui.ajBuscar);

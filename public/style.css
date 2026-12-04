@@ -1451,7 +1451,7 @@ main:has(> .inv), main:has(> .fi), main:has(.fi), main:has(> .ia-plano), main:ha
 .plano .ia-progreso { margin: 0; }
 .ia-paso { padding: 0; font-weight: 600; color: var(--tinta2); }
 .ia-bloque { border-bottom: 0; padding: 18px 20px; }
-.ia-bloque > h3, .ia-grupo > h3 { font: 800 1.15rem/1.2 var(--marca); text-transform: none; letter-spacing: -.01em; color: var(--tinta); }
+.ia-bloque > h3, .ia-modelos-cab h3, .ia-grupo > h3 { font: 800 1.15rem/1.2 var(--marca); text-transform: none; letter-spacing: -.01em; color: var(--tinta); }
 .ia-modelos { border-top: var(--ancho-fino) solid var(--borde); min-width: 0; }
 .ia-modelo { grid-template-columns: 22px minmax(0, 1fr); border-bottom-color: var(--linea); padding: 12px 10px; margin: 0 -10px; }
 .ia-modelo > span { min-width: 0; overflow-wrap: anywhere; }
@@ -1459,6 +1459,30 @@ main:has(> .inv), main:has(> .fi), main:has(.fi), main:has(> .ia-plano), main:ha
 .ia-modelo:last-child { border-bottom: 0; }
 .ia-modelo:has(input:checked) { background: var(--ams-sel-fondo); color: var(--ams-sel-texto); box-shadow: inset 3px 0 0 var(--ams-sel-raya); }
 .ia-modelo:has(input:checked) .sub:not(.aviso) { color: var(--tinta2); }
+.ia-provs { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.ia-provs-sub { margin: 14px 0 8px; font: 700 .78rem/1.2 var(--marca); text-transform: uppercase; letter-spacing: .06em; color: var(--gris); }
+.ia-provs-sub:first-of-type { margin-top: 4px; }
+.ia-cli-estado { display: grid; gap: 6px; padding: 10px 14px; border: var(--ancho-fino) solid var(--borde); border-radius: var(--radio); background: var(--ams-superficie-2); font-size: .9rem; }
+.ia-cli-estado code { font: 600 .85em/1.4 var(--mono); word-break: break-all; }
+.ia-prov { display: grid; align-content: start; gap: 4px; text-align: left; padding: 12px 14px; font: inherit; color: var(--tinta);
+  background: var(--hoja); border: var(--ancho-fino) solid var(--borde); border-radius: var(--radio); cursor: pointer; }
+.ia-prov:hover { background: var(--ams-superficie-2); }
+.ia-prov.on, .ia-prov[aria-pressed="true"] { background: var(--ams-sel-fondo); color: var(--ams-sel-texto); box-shadow: inset 3px 0 0 var(--ams-sel-raya); border-color: var(--ams-sel-raya); }
+.ia-prov:focus-visible { outline: 2px solid var(--ams-marca); outline-offset: 2px; }
+.ia-prov-cab { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.ia-prov-cab .nombre { font-weight: 700; font-size: .96rem; }
+.ia-prov .sub { font-size: .82rem; color: var(--gris); line-height: 1.35; }
+.ia-prov.on .sub { color: var(--tinta2); }
+.ia-activar-barra { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 10px 14px;
+  border: var(--ancho-fino) solid var(--borde); border-radius: var(--radio); background: var(--ams-superficie-2); font-size: .9rem; }
+.ia-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ia-modelos-cab { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ia-modelos-cab h3 { margin: 0; }
+.ia-filtros-mod { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.ia-filtros-mod .buscar-mini { flex: 1 1 200px; min-width: 0; padding: 7px 11px; background: var(--hoja); color: var(--tinta); font: inherit; font-size: 16px; }
+.ia-solo-vision { display: inline-flex; align-items: center; gap: 7px; font-size: .9rem; color: var(--tinta2); cursor: pointer; }
+.ia-solo-vision input { width: 17px; height: 17px; margin: 0; accent-color: var(--tinta); }
+.ia-manual { margin-top: 4px; }
 .ia-grupo { border-bottom: 0; }
 .ia-grupo .ia-cambio-fila:first-of-type { margin-top: 4px; }
 .rev-cambios { display: grid; gap: 18px; }
@@ -1531,6 +1555,7 @@ main:has(> .inv), main:has(> .fi), main:has(.fi), main:has(> .ia-plano), main:ha
   .aj-menu .fila { gap: 10px; }
   .aj-menu .fila .seg { width: 100%; }
   .aj-menu .fila .seg > button { flex: 1; justify-content: center; }
+  .ia-provs { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ---------- bloque de pines AMSTech y caja de proyectos (disposición fija opción B) ---------- */
